@@ -1,8 +1,8 @@
-name: Hourly Iran News Monitor
+name: Iran News Monitor (Every 30m)
 
 on:
   schedule:
-    - cron: '15 * * * *'
+    - cron: '*/30 * * * *'
   workflow_dispatch:
 
 permissions:
