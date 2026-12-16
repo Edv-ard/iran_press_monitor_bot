@@ -13,7 +13,20 @@ GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
 
 SEEN_FILE = "seen_urls.json"
 
-# Բացառապես իրանական ներքին լրատվական, վերլուծական և տնտեսական աղբյուրների RSS հոսքեր
+# Բանալի բառեր (Substring համընկնումը ծածկում է նաև ارمنستان* տարբերակները)
+KEYWORDS = [
+    "ارمنستان",
+    "پاشینیان",
+    "نیکول پاشینیان",
+    "زنگزور",
+    "دالان ترامپ",
+    "کریدور ترامپ",
+    "ارمنی",
+    "ایروان",
+    "ارامنه",
+]
+
+# Բոլոր իրանական լրատվական, վերլուծական և տնտեսական աղբյուրների RSS հոսքերը
 RSS_FEEDS = {
     # Պաշտոնական և առաջատար գործակալություններ
     "IRNA": "https://www.irna.ir/rss",
@@ -49,11 +62,42 @@ RSS_FEEDS = {
     "Qafqaz": "https://qafqaz.ir/feed/"
 }
 
-# Ավելացրու քո հանրային իրանական տելեգրամյան ալիքների username-ները (առանց @-ի)
+# Հանրային իրանական տելեգրամյան ալիքների username-ները (առանց @-ի)
 TELEGRAM_CHANNELS = [
-    # "tasnimnews",
+    # "Tasnimnews",
     # "irna_ir",
 ]
+
+
+def normalize_persian(text):
+    if not text:
+        return ""
+    replacements = {
+        "ي": "ی",
+        "ى": "ی",
+        "ك": "ک",
+        "أ": "ا",
+        "إ": "ا",
+        "\u200c": " ",
+    }
+    for old, new in replacements.items():
+        text = text.replace(old, new)
+    return " ".join(text.split()).lower()
+
+
+NORMALIZED_KEYWORDS = [normalize_persian(k) for k in KEYWORDS]
+
+
+def matches_keywords(text):
+    norm = normalize_persian(text)
+    return any(kw in norm for kw in NORMALIZED_KEYWORDS)
+
+
+def clean_html(raw_html):
+    if not raw_html:
+        return ""
+    return BeautifulSoup(raw_html, "html.parser").get_text(" ", strip=True)
+
 
 def load_seen_urls():
     if os.path.exists(SEEN_FILE):
@@ -64,17 +108,45 @@ def load_seen_urls():
             return set()
     return set()
 
+
 def save_seen_urls(seen_set):
-    trimmed = list(seen_set)[-4000:]
+    trimmed = list(seen_set)[-5000:]
     with open(SEEN_FILE, "w", encoding="utf-8") as f:
         json.dump(trimmed, f, ensure_ascii=False, indent=2)
 
-def fetch_rss_news(hours=2.0, seen_urls=None):
+
+def fetch_article_text(url, fallback_text=""):
+    headers = {"User-Agent": "Mozilla/5.0"}
+    try:
+        resp = requests.get(url, headers=headers, timeout=12)
+        if resp.status_code != 200:
+            return fallback_text
+        soup = BeautifulSoup(resp.content, "html.parser")
+        for tag in soup(["script", "style", "nav", "header", "footer", "aside", "form"]):
+            tag.decompose()
+
+        container = soup.find("article") or soup
+        paragraphs = [
+            p.get_text(" ", strip=True)
+            for p in container.find_all("p")
+            if len(p.get_text(" ", strip=True)) > 25
+        ]
+        full_text = "\n".join(paragraphs).strip()
+        if len(full_text) >= 150:
+            return full_text[:7000]
+        return fallback_text
+    except Exception as e:
+        print(f"Error fetching full article {url}: {e}")
+        return fallback_text
+
+
+def fetch_rss_matches(hours=2.0, seen_urls=None):
     if seen_urls is None:
         seen_urls = set()
     now_utc = datetime.now(timezone.utc)
     cutoff = now_utc - timedelta(hours=hours)
-    collected = []
+    matched = []
+    skipped_urls = set()
     headers = {"User-Agent": "Mozilla/5.0"}
 
     for source, url in RSS_FEEDS.items():
@@ -92,22 +164,40 @@ def fetch_rss_news(hours=2.0, seen_urls=None):
                 if hasattr(entry, "published_parsed") and entry.published_parsed:
                     published = datetime.fromtimestamp(time.mktime(entry.published_parsed), tz=timezone.utc)
 
-                if not published or published >= cutoff:
-                    title = entry.get("title", "").strip()
-                    summary = entry.get("summary", "").strip()[:300]
-                    yerevan_time = (published + timedelta(hours=4)).strftime("%H:%M") if published else "Վերջին 1-2ժ"
-                    collected.append(f"[{source} | {yerevan_time} AMT] {title} — {summary} | URL: {link}")
+                if published and published < cutoff:
+                    continue
+
+                title = clean_html(entry.get("title", ""))
+                summary = clean_html(entry.get("summary", "") or entry.get("description", ""))
+                content_val = ""
+                if entry.get("content") and isinstance(entry.get("content"), list):
+                    content_val = clean_html(entry["content"][0].get("value", ""))
+
+                combined = f"{title}\n{summary}\n{content_val}".strip()
+
+                if matches_keywords(combined):
+                    matched.append({
+                        "type": "rss",
+                        "source": source,
+                        "title": title,
+                        "fallback_text": combined[:2000],
+                        "url": link,
+                    })
+                else:
+                    skipped_urls.add(link)
         except Exception as e:
             print(f"Error fetching RSS {source}: {e}")
 
-    return collected
+    return matched, skipped_urls
 
-def fetch_telegram_channels(hours=2.0, seen_urls=None):
+
+def fetch_telegram_matches(hours=2.0, seen_urls=None):
     if seen_urls is None:
         seen_urls = set()
     now_utc = datetime.now(timezone.utc)
     cutoff = now_utc - timedelta(hours=hours)
-    collected = []
+    matched = []
+    skipped_urls = set()
     headers = {"User-Agent": "Mozilla/5.0"}
 
     for channel in TELEGRAM_CHANNELS:
@@ -134,75 +224,68 @@ def fetch_telegram_channels(hours=2.0, seen_urls=None):
                     iso_str = time_el["datetime"].replace("Z", "+00:00")
                     msg_dt = datetime.fromisoformat(iso_str)
 
-                if not msg_dt or msg_dt >= cutoff:
-                    text_el = msg.select_one(".tgme_widget_message_text")
-                    text = text_el.get_text(" ", strip=True)[:350] if text_el else ""
-                    yerevan_time = (msg_dt + timedelta(hours=4)).strftime("%H:%M") if msg_dt else "Վերջին 1-2ժ"
-                    if text:
-                        collected.append(f"[TG - @{channel} | {yerevan_time} AMT] {text} | URL: {link}")
+                if msg_dt and msg_dt < cutoff:
+                    continue
+
+                text_el = msg.select_one(".tgme_widget_message_text")
+                text = text_el.get_text(" ", strip=True) if text_el else ""
+                if not text:
+                    continue
+
+                if matches_keywords(text):
+                    matched.append({
+                        "type": "tg",
+                        "source": f"Telegram @{channel}",
+                        "title": "",
+                        "fallback_text": text[:5000],
+                        "url": link,
+                    })
+                else:
+                    skipped_urls.add(link)
         except Exception as e:
             print(f"Error fetching TG @{channel}: {e}")
 
-    return collected
+    return matched, skipped_urls
 
-def analyze_with_gemini(news_text):
-    if not news_text.strip():
-        return None
 
-    client = genai.Client(api_key=GEMINI_API_KEY)
-    now_amt = datetime.now(timezone.utc) + timedelta(hours=4)
-    start_amt = (now_amt - timedelta(hours=1)).strftime("%H:%M")
-    end_amt = now_amt.strftime("%H:%M")
-    date_str = now_amt.strftime("%Y-%m-%d")
-
+def format_news_with_gemini(client, candidate_models, source, title, article_text):
     prompt = f"""
-[ԴԵՐ ԵՎ ԽՆԴԻՐ]
-Դուք ավագ տեղեկատվական վերլուծաբան և իրանագետ եք, որն իրականացնում է բացառապես իրանական պարսկալեզու մամուլի, վերլուծական հարթակների և պաշտոնական աղբյուրների ժամային օպերատիվ մոնիթորինգ։ Ստորև ներկայացված են իրանական ներքին հարթակներից հավաքագրված վերջին 1–2 ժամվա թարմ հրապարակումները ({date_str}, {start_amt}–{end_amt} Երևանի ժամանակով)։
+Թարգմանիր և շարադրիր ստորև ներկայացված իրանական լրատվական նյութը մաքուր, բնական հայերեն լրատվական ոճով։
 
-Ձեր խնդիրն է այս հոսքից զտել և ամփոփել ԲԱՑԱՌԱՊԵՍ երկու առանցքային ուղղության կարևոր նյութեր՝
+Կանոններ.
+- Առանց վերլուծությունների, գնահատականների, «կարևորության մակարդակի», էմոջիների, markdown նշանների (** կամ ##) և ավելորդ ներածությունների։
+- Ուղիղ շարադրիր փաստերը՝ պահպանելով պաշտոնյաների անունները, պաշտոնները և առանցքային ուղիղ մեջբերումները («...»,- նշել է նա։)։
+- Եթե սա պաշտոնական լուր, հանդիպում կամ հայտարարություն է՝ գրիր սեղմ, հստակ պարբերություններով։
+- Եթե սա ծավալուն վերլուծական կամ հեղինակային հոդված է՝ առաջին նախադասությամբ նշիր լրատվամիջոցը, հեղինակին ու թեման, ապա գծիկներով (-) ներկայացրու հեղինակի հիմնական շեշտադրումները։
+- Մի՛ ավելացրու URL հղում պատասխանի մեջ (հղումը ավտոմատ ավելացվելու է տակից)։
+- Մի՛ հորինիր ոչ մի փաստ, որը չկա բնօրինակ տեքստում։
 
-ՄԱԿԱՐԴԱԿ 1․ ԱՌԱՋՆԱՅԻՆ ՈՒՂՂՈՒԹՅՈՒՆ (ՀՀ ՇԱՀԵՐԻՆ ԱՌՆՉՎՈՂ ՀՐԱՊԱՐԱԿՈՒՄՆԵՐ)
-1. Դիվանագիտություն և ներքաղաքական զարգացումներ․ Բարձրաստիճան հանդիպումներ, հեռախոսազրույցներ, ԱԳՆ հայտարարություններ, պաշտոնյաների գրառումներ, ինչպես նաև իրանական մամուլի անդրադարձները ՀՀ ներքաղաքական գործընթացներին, խորհրդարանական զարգացումներին և ընտրություններին («انتخاب*», «مجلس»)։
-2. Անվտանգություն, աշխարհաքաղաքականություն և տեղեկատվական ազդակներ․ Հայտարարություններ ՀՀ տարածքային ամբողջականության, Սյունիքի, Հայաստանում ԱՄՆ-ի ներգրավվածության («آمریکا*»), ռազմական սպառնալիքների («جنگ*»), հակահայկական կամ հակաիրանական մեղադրական նարատիվների («علیه», «خیانت») և Իրան–Ադրբեջան հարաբերությունների մասին՝ ՀՀ շահերի համատեքստում։
-3. Տրանսպորտային ուղիներ և ենթակառուցվածքներ․ «Հյուսիս–Հարավ» միջանցք, Պարսից ծոց–Սև ծով երթուղի, Ագարակ–Քաջարան ճանապարհաշինություն, Նորդուզի անցակետ, ինչպես նաև իրանական արձագանքները «Թրամփի միջանցք/երթուղի» («دالان ترامپ» / «کریدور ترامپ» / «تریپ») կամ «Զանգեզուրի միջանցք» ձևակերպումներին։
-4. Տնտեսություն և էներգետիկա․ «Գազ՝ էլեկտրաէներգիայի դիմաց» ծրագիր, էլեկտրահաղորդման 3-րդ գիծ, երկկողմ առևտրաշրջանառություն, ԵԱՏՄ–Իրան համագործակցություն։
-5. Խորհրդարանական, փորձագիտական և սոցմեդիա խոսույթ․ Իրանի Մեջլիսի պատգամավորների, ազդեցիկ իրանցի վերլուծաբանների և կիսապաշտոնական ալիքների ուշագրավ մեկնաբանություններն ու տեղեկատվական արտահոսքերը ՀՀ-ի վերաբերյալ։
-
-ՄԱԿԱՐԴԱԿ 2․ ՇԱՏ ԲԱՐՁՐ ԿԱՐԵՎՈՐՈՒԹՅԱՆ ԸՆԴՀԱՆՈՒՐ ՆՅՈՒԹԵՐ (ԽԻՍՏ ԸՆՏՐՈՂԱԿԱՆՈՒԹՅԱՄԲ)
-Այս բաժնում ներառել ԲԱՑԱՌԱՊԵՍ բեկումնային, ռազմավարական և համազգային/տարածաշրջանային մասշտաբի հրապարակումները (առանց առօրյա մանր լուրերի)․
-1. Բարձրագույն ղեկավարության որոշումներ․ Իրանի Գերագույն առաջնորդի, Նախագահի, Ազգային անվտանգության բարձրագույն խորհրդի կամ Մեջլիսի հրատապ հայտարարություններն ու ռազմավարական հրամանագրերը։
-2. Ռազմական և տարածաշրջանային անվտանգություն․ ԻՀՊԿ-ի (سپاه) կամ բանակի խոշոր հայտարարություններ, ռազմական գործողություններ, զորավարժություններ, սպառազինության փորձարկումներ, Իրան–ԱՄՆ, Իրան–Իսրայել կամ Պարսից ծոցի ուղղությամբ սրացումներ ու բանակցություններ։
-3. Միջուկային ծրագիր և պատժամիջոցներ․ ՄԱԳԱՏԷ-ի, միջուկային գործարքի կամ նոր պատժամիջոցների վերաբերյալ առանցքային զարգացումներ։
-4. Ներքաղաքական և տնտեսական սուր զարգացումներ․ Բարձրաստիճան պաշտոնանկություններ/նշանակումներ, ներքին անվտանգային միջադեպեր, բողոքի խոշոր ալիքներ, իրանական ռիալի կտրուկ տատանումներ կամ էներգետիկ/ենթակառուցվածքային լուրջ ճգնաժամեր։
-
-[ՃՇԳՐՏՈՒԹՅԱՆ ԵՎ ՀՂՈՒՄՆԵՐԻ ԿԱՆՈՆՆԵՐ]
-- Եթե երկու բաժիններում էլ էական նոր հրապարակումներ չկան, պատասխանեք ԲԱՑԱՌԱՊԵՍ մեկ բառով՝ NO_NEWS (որպեսզի դատարկ հաղորդագրություն չուղարկվի)։ Եթե միայն մեկ բաժնում կա նորություն, մյուս բաժնում գրեք՝ «Տվյալ ժամանակահատվածում էական նոր հրապարակումներ չեն արձանագրվել»։
-- Առանց սկզբնաղբյուրի ոչ մի տեղեկություն չհրապարակել․ յուրաքանչյուր նյութի տակ պարտադիր տեղադրել տրված ցանկից վերցված ուղիղ, գործող հղումը (URL)։ Երբեք չկառուցել և չհորինել հղումներ։
-- Հստակ տարանջատել պաշտոնական դիրքորոշումը (ԱԳՆ, կառավարություն) լրատվամիջոցի խմբագրական կարծիքից կամ փորձագիտական վերլուծությունից։
-
-[ՕՊԵՐԱՏԻՎ ՏԵՂԵԿԱԳՐԻ ՁԵՎԱՉԱՓ]
-Պատասխանը ներկայացրեք հայերենով՝ պարզ, սեղմ և հստակ վերլուծական ոճով (առանց ավելորդ markdown բարդ նշանների, որպեսզի Telegram-ում մաքուր ընթերցվի)՝ հետևյալ կառուցվածքով.
-
-Օպերատիվ մոնիթորինգ | {date_str}, {start_amt}–{end_amt} Երևանի ժամանակով
-
-1. Առաջնային ուղղություն․ ՀՀ շահերին առնչվող հրապարակումներ
-- [Կարևորության մակարդակ՝ Ծայրահեղ բարձր / Բարձր / Միջին] Վերնագիրը հայերեն
-  - Աղբյուր, հարթակ և ժամ՝ [Լրատվամիջոցի / հաշվի անվանումը, հրապարակման ժամը Երևանի ժամանակով]
-  - Էությունը և նշանակությունը ՀՀ-ի համար՝ [2–4 նախադասությամբ հստակ ամփոփում՝ ինչ է տեղի ունեցել և ինչ ազդեցություն կամ ազդակ է պարունակում Հայաստանի շահերի տեսանկյունից]
-  - Սկզբնաղբյուր՝ [Ուղիղ URL հղում]
-
-2. Շատ բարձր կարևորության ընդհանուր նյութեր (Իրան և տարածաշրջան)
-- [Կարևորության մակարդակ՝ Ծայրահեղ բարձր / Շատ բարձր] Վերնագիրը հայերեն
-  - Աղբյուր, հարթակ և ժամ՝ [Լրատվամիջոցի / հաշվի անվանումը, հրապարակման ժամը Երևանի ժամանակով]
-  - Էությունը և ռազմավարական նշանակությունը՝ [2–3 նախադասությամբ հստակ ամփոփում՝ ինչ բեկումնային իրադարձություն է տեղի ունեցել և ինչպես կարող է ազդել տարածաշրջանային ընդհանուր իրադրության վրա]
-  - Սկզբնաղբյուր՝ [Ուղիղ URL հղում]
-
-Ամփոփ դիտարկում (ըստ անհրաժեշտության)՝
-- [1–2 կետով հակիրճ ընդհանրացում, եթե տվյալ ժամանակահատվածում մամուլում նկատվում է հստակ քարոզչական, փորձագիտական կամ դիվանագիտական շեշտադրում]
-
-ՀԱՎԱՔԱԳՐՎԱԾ ԼՈՒՐԵՐԻ ՑԱՆԿ․
-{news_text}
+Աղբյուր՝ {source}
+Վերնագիր՝ {title}
+Տեքստ՝
+{article_text}
 """
+    last_err = None
+    for model_name in candidate_models:
+        for attempt in range(3):
+            try:
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                )
+                if response and response.text:
+                    print(f"Success with model: {model_name}")
+                    return response.text.strip()
+            except Exception as e:
+                print(f"Model {model_name} (attempt {attempt + 1}/3) failed: {e}")
+                last_err = e
+                time.sleep(3 + attempt * 2)
+
+    print(f"Զգուշացում․ չհաջողվեց մշակել նյութը։ Վերջին սխալը՝ {last_err}")
+    return None
+
+
+def get_candidate_models(client):
     candidate_models = [
         "gemini-4-hydrogen",
         "gemini-3.5-flash-lite",
@@ -217,55 +300,71 @@ def analyze_with_gemini(news_text):
                 candidate_models.append(name)
     except Exception:
         pass
+    return candidate_models
 
-    last_err = None
-    for model_name in candidate_models:
-        for attempt in range(3):
-            try:
-                response = client.models.generate_content(
-                    model=model_name,
-                    contents=prompt,
-                )
-                print(f"Success with model: {model_name}")
-                return response.text.strip()
-            except Exception as e:
-                print(f"Model {model_name} (attempt {attempt + 1}/3) failed: {e}")
-                last_err = e
-                time.sleep(3 + attempt * 2)
-
-    print(f"Զգուշացում․ Gemini API-ն ժամանակավոր հասանելի չէ։ Վերջին սխալը՝ {last_err}")
-    return None
 
 def send_telegram(text):
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-    for i in range(0, len(text), 4000):
-        chunk = text[i:i+4000]
-        requests.post(url, json={
+    ok = True
+    while text:
+        if len(text) <= 4000:
+            chunk, text = text, ""
+        else:
+            split_at = text.rfind("\n", 0, 4000)
+            if split_at == -1:
+                split_at = 4000
+            chunk, text = text[:split_at], text[split_at:].lstrip("\n")
+
+        resp = requests.post(url, json={
             "chat_id": CHAT_ID,
             "text": chunk,
             "disable_web_page_preview": True
         })
+        if resp.status_code != 200:
+            print(f"Telegram send error: {resp.status_code} {resp.text}")
+            ok = False
+    return ok
+
 
 if __name__ == "__main__":
     seen_urls = load_seen_urls()
-    rss_items = fetch_rss_news(hours=2.0, seen_urls=seen_urls)
-    tg_items = fetch_telegram_channels(hours=2.0, seen_urls=seen_urls)
-    all_items = rss_items + tg_items
 
-    if not all_items:
-        print("Նոր չտեսնված լուրեր չկան։")
+    rss_matches, rss_skipped = fetch_rss_matches(hours=2.0, seen_urls=seen_urls)
+    tg_matches, tg_skipped = fetch_telegram_matches(hours=2.0, seen_urls=seen_urls)
+
+    # Անհամապատասխան լուրերը միանգամից նշում ենք որպես ստուգված
+    seen_urls.update(rss_skipped)
+    seen_urls.update(tg_skipped)
+
+    all_matches = rss_matches + tg_matches
+    if not all_matches:
+        save_seen_urls(seen_urls)
+        print("Բանալի բառերով նոր հրապարակումներ չկան։")
         raise SystemExit(0)
 
-    # Նշում ենք ստուգված բոլոր հղումները որպես տեսնված, որ նույն ոչ կարևոր լուրերը ամեն ժամ չվերլուծվեն
-    for line in all_items:
-        if " | URL: " in line:
-            u = line.split(" | URL: ", 1)[1].strip()
-            if u:
-                seen_urls.add(u)
+    print(f"Գտնվել է բանալի բառերին համապատասխան {len(all_matches)} նոր նյութ։")
+    client = genai.Client(api_key=GEMINI_API_KEY)
+    candidate_models = get_candidate_models(client)
+
+    for item in all_matches[:10]:
+        if item["type"] == "rss":
+            full_text = fetch_article_text(item["url"], fallback_text=item["fallback_text"])
+        else:
+            full_text = item["fallback_text"]
+
+        formatted = format_news_with_gemini(
+            client,
+            candidate_models,
+            item["source"],
+            item["title"],
+            full_text,
+        )
+
+        if formatted:
+            final_msg = f"{formatted}\n{item['url']}"
+            if send_telegram(final_msg):
+                seen_urls.add(item["url"])
+                save_seen_urls(seen_urls)
+            time.sleep(1)
+
     save_seen_urls(seen_urls)
-
-    raw_news = "\n".join(all_items)
-    report = analyze_with_gemini(raw_news)
-
-    if report and report != "NO_NEWS":
-        send_telegram(report)
