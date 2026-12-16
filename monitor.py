@@ -31,8 +31,8 @@ RSS_FEEDS = {
     # Պաշտոնական և առաջատար գործակալություններ
     "IRNA": "https://www.irna.ir/rss",
     "ISNA": "https://www.isna.ir/rss",
-    "Tasnim": "https://www.tasnimnews.com/fa/rss/feed/0/8/0/%D8%A2%D8%AE%D8%B1%DB%8C%D9%86-%D8%A7%D8%AE%D8%A8%D8%A7%D8%B1-%D8%B1%D9%88%D8%B2",
-    "Fars News": "https://www.farsnews.ir/rss",
+    "Tasnim": "https://www.tasnimnews.ir/fa/rss/feed/0/8/0/rss",
+    "Fars News": "https://farsnews.ir/rss",
     "Mehr": "https://www.mehrnews.com/rss",
     "ILNA": "https://www.ilna.ir/rss",
     "IRIB News": "https://www.iribnews.ir/fa/rss/allnews",
@@ -58,7 +58,6 @@ RSS_FEEDS = {
 
     # Վերլուծական կենտրոններ և կովկասյան ուղղվածության հարթակներ
     "IRAS": "https://www.iras.ir/feed/",
-    "Azariha": "https://azariha.org/feed/",
     "Qafqaz": "https://qafqaz.ir/feed/"
 }
 
