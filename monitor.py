@@ -26,7 +26,20 @@ KEYWORDS = [
     "جمهوری آذربایجان",
 ]
 
-# Բոլոր իրանական լրատվական, վերլուծական և տնտեսական աղբյուրների RSS հոսքերը
+# 2-րդ փուլի ուղղորդող բառեր (եթե վերնագրում/լիդում հիմնական բառերը չկան, բայց կան սրանք՝
+# ծրագիրը բացում է հոդվածի ամբողջական տեքստը և ներսում փնտրում KEYWORDS ցանկի բառերը)
+SECONDARY_KEYWORDS = [
+    "قفقاز",
+    "باکو",
+    "نخجوان",
+    "کریدور",
+    "دالان",
+    "ترانزیت",
+    "گذرگاه",
+    "ارس",
+]
+
+# Իրանական լրատվական, վերլուծական և տնտեսական աղբյուրների RSS հոսքերը
 RSS_FEEDS = {
     # Պաշտոնական և առաջատար գործակալություններ
     "IRNA": "https://www.irna.ir/rss",
@@ -60,7 +73,7 @@ RSS_FEEDS = {
     "IRAS": "https://www.iras.ir/feed/",
     "Qafqaz": "https://qafqaz.ir/fa/feed/",
     "Azariha": "https://azariha.org/feed/",
-    
+    "Iranian Diplomacy": "http://www.irdiplomacy.ir/fa/rss/allnews",
 }
 
 # Հանրային իրանական տելեգրամյան ալիքների username-ները (առանց @-ի)
@@ -71,6 +84,7 @@ TELEGRAM_CHANNELS = [
     "KH_B2",
     "Khabar_Fouri"
     "iras_institute",
+    "irdiplomacy_ir",
 ]
 
 
