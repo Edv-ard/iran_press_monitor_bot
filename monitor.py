@@ -85,6 +85,11 @@ TELEGRAM_CHANNELS = [
     "Khabar_Fouri"
     "iras_institute",
     "irdiplomacy_ir",
+    "iribnews",
+    "sepah_pasdaran",
+    "sepahcybery",
+    "mehrnews",
+    "isna94",
 ]
 
 
