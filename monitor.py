@@ -17,13 +17,13 @@ SEEN_FILE = "seen_urls.json"
 KEYWORDS = [
     "ارمنستان",
     "پاشینیان",
-    "نیکول پاشینیان",
     "زنگزور",
     "دالان ترامپ",
     "کریدور ترامپ",
     "ارمنی",
     "ایروان",
     "ارامنه",
+    "جمهوری آذربایجان",
 ]
 
 # Բոլոր իրանական լրատվական, վերլուծական և տնտեսական աղբյուրների RSS հոսքերը
@@ -58,13 +58,19 @@ RSS_FEEDS = {
 
     # Վերլուծական կենտրոններ և կովկասյան ուղղվածության հարթակներ
     "IRAS": "https://www.iras.ir/feed/",
-    "Qafqaz": "https://qafqaz.ir/feed/"
+    "Qafqaz": "https://qafqaz.ir/fa/feed/",
+    "Azariha": "https://azariha.org/feed/",
+    
 }
 
 # Հանրային իրանական տելեգրամյան ալիքների username-ները (առանց @-ի)
 TELEGRAM_CHANNELS = [
-    # "Tasnimnews",
-    # "irna_ir",
+    "Tasnimnews",
+    "irna_1313",
+    "snntv",
+    "KH_B2",
+    "Khabar_Fouri"
+    "iras_institute",
 ]
 
 
