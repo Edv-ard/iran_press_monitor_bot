@@ -1,12 +1,16 @@
-name: Iran News Monitor (Every 30m)
+name: Iran News Monitor (Every 15m)
 
 on:
   schedule:
-    - cron: '*/30 * * * *'
+    - cron: '3,18,33,48 * * * *'
   workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: iran-news-monitor
+  cancel-in-progress: false
 
 jobs:
   run-monitor:
@@ -27,4 +31,4 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add seen_urls.json || true
-          git diff --staged --quiet || (git commit -m "Update seen URLs" && git push)
+          git diff --staged --quiet || (git commit -m "Update seen URLs" && git pull --rebase && git push)
