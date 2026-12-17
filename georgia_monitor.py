@@ -4,7 +4,7 @@ import os
 import re
 import time
 from datetime import datetime, timedelta, timezone
-from urllib.parse import urldefrag, urljoin, urlparse
+from urllib.parse import quote_plus, urldefrag, urljoin, urlparse
 
 import feedparser
 import requests
@@ -23,7 +23,10 @@ MAX_ARTICLE_CHARS = 25000
 MAX_FALLBACK_CHARS = 12000
 MAX_LINKS_PER_HTML_SITE = 60
 
-# 2-րդ փուլի ստուգում (եթե վերնագրում ուղիղ բառը չկա, բայց կա տարածաշրջանային/տրանզիտային բառ՝
+# Եթե HTML կայքը տա 403 / timeout / 0 հղում (JS-ով էջ), ավտոմատ կօգտվի Google News RSS-ից
+ENABLE_GOOGLE_NEWS_FALLBACK = True
+
+# Երկրորդ փուլի ստուգում (եթե վերնագրում ուղիղ բառը չկա, բայց կա SECONDARY_PATTERNS՝
 # բացում է հոդվածն ու ներսում փնտրում PRIMARY_PATTERNS բառերը)
 ENABLE_SECONDARY_FILTER = True
 MAX_SECONDARY_FETCHES = 20
@@ -37,7 +40,7 @@ HEADERS = {
     "Accept-Language": "ka-GE,ka;q=0.9,en;q=0.5",
 }
 
-# Գործող տեքստային և անվճար սակագնով Gemini մոդելներ
+# Միայն տեքստային, գործող և անվճար սակագնով աշխատող Gemini մոդելները
 CANDIDATE_MODELS = [
     "gemini-4-hydrogen",
     "gemini-3.5-flash-lite",
@@ -57,22 +60,15 @@ PRIMARY_PATTERNS = [
     r"მირზოიან",
     r"ზანგეზურ",
     r"სიუნიქ",
-    r"მეღრი",
     r"ტრამპის\s+გზ",
     r"ტრამპის\s+მარშრუტ",
     r"ტრამპის\s+დერეფ",
     r"(?<![ა-ჰ])ირან",
-    r"თეირან",
-    r"ფეზეშქიან",
     r"ყარაბაღ",
     r"შუა\s+დერეფ",
     r"ბაქო[\s\-–]+თბილისი[\s\-–]+ყარს",
-    r"სადახლო",
-    r"ბაგრატაშენ",
-    r"ნორდუზ",
-    r"ზემო\s+ლარს",
+    r"ლარს",
     r"ლარსის\s+საბაჟო",
-    r"(?<![ა-ჰ])არაქს",
 ]
 
 # 2-րդ փուլի ուղղորդող բառեր — ՄԻԱՅՆ վրացերեն
@@ -102,56 +98,46 @@ SECONDARY_PATTERNS = [
 PRIMARY_REGEX = re.compile("|".join(PRIMARY_PATTERNS))
 SECONDARY_REGEX = re.compile("|".join(SECONDARY_PATTERNS))
 
-# Վրացալեզու հաստատված RSS հոսքեր
+# Հաստատված վրացալեզու RSS հոսքեր
 RSS_FEEDS = {
     "Netgazeti": "https://netgazeti.ge/feed/",
-    "Jnews.ge (KA)": "https://ka.jnews.ge/feed/",
-    # Անգլերեն/ռուսերեն/հայերեն տարբերակները վրացերեն բառերին չեն համընկնի․
-    # "Civil.ge (EN)": "https://civil.ge/feed",
-    # "Apsny.ge (RU)": "https://www.apsny.ge/feed/",
-    # "Jnews.ge (AM)": "https://jnews.ge/am/feed/",
-    # "Aliq.ge (AM)": "https://www.aliq.ge/feed/",
+    "Batumelebi": "https://batumelebi.ge/feed/",
+    "Jnews.ge": "https://ka.jnews.ge/feed/",
 }
 
-# Վրացական լրատվական և պաշտոնական կայքեր (ուղիղ HTML վերնագրերի ընթերցում)
+# Վրացական լրատվական և պաշտոնական կայքեր (ուղիղ HTML ընթերցում + Google News RSS fallback)
 HTML_SOURCES = {
-    "1TV.ge": "https://1tv.ge/akhali-ambebi/",
+    "1TV.ge": "https://1tv.ge/",
     "Imedinews": "https://imedinews.ge/ge/",
     "Formula News": "https://formulanews.ge/",
-    "Interpressnews": "https://www.interpressnews.ge/ka/",
-    "Radio Tavisupleba": "https://www.radiotavisupleba.ge/",
-    "BM.ge": "https://bm.ge/category/all",
+    "BM.ge": "https://bm.ge/",
     "BPN.ge": "https://www.bpn.ge/",
-    "Rustavi 2": "https://rustavi2.ge/ka/news/",
     "On.ge": "https://on.ge/",
-    "Marneuli FM (KA)": "https://www.marneulifm.ge/ka/",
-    "GFSIS": "https://gfsis.org/",
-    "Civil.ge (KA)": "https://wp.civil.ge/ka",
-    "Kvira.ge": "http://kvira.ge",
-    "Kviris Palitra": "https://kvirispalitra.ge/",
-    "Ajara TV": "https://ajaratv.ge/",
-    "TV Pirveli": "https://tvpirveli.ge/ka/",
     "Tabula": "https://tabula.ge/ge",
+    "TV Pirveli": "https://tvpirveli.ge/ka/",
+    "Kviris Palitra": "https://kvirispalitra.ge/",
+    "Kvira.ge": "http://kvira.ge",
+    "Ajara TV": "https://ajaratv.ge/",
     "News.ge": "https://news.ge/",
-    "Gov.ge": "https://www.gov.ge/",
-    "President.ge": "https://www.president.ge/",
+    "GFSIS": "https://gfsis.org/category/%E1%83%9E%E1%83%A3%E1%83%91%E1%83%9A%E1%83%98%E1%83%99%E1%83%90%E1%83%AA%E1%83%98%E1%83%94%E1%83%91%E1%83%98/",
+    "Gov.ge": "https://www.gov.ge/index.php?lang_id=geo&sec_id=291",
+    "President.ge": "https://president.ge/",
     "Parliament.ge": "https://parliament.ge/",
     "MFA.gov.ge": "https://mfa.gov.ge/news",
     "MOD.gov.ge": "https://mod.gov.ge/ge",
-    "Police.ge": "https://police.ge/",
-    # Փակված/դադարեցված կամ ոչ վրացալեզու աղբյուրներ (չեն միացվել)․
-    # "Mtavari": "https://mtavari.tv",           # հեռարձակումը դադարեցվել է 2025 թ. մայիսին
-    # "Agenda.ge": "https://agenda.ge",          # փակվել է 2025 թ. մարտին (անգլերեն)
-    # "Amerikiskhma": "https://www.amerikiskhma.com", # թարմացումները կանգնել են 2025 թ. մարտին
-    # "Aliq.ge": "https://www.aliq.ge",          # հայերեն գլխավոր էջ
-    # "Kavkaz-Uzel": "https://www.kavkaz-uzel.eu/georgia", # ռուսերեն
-    # "NewsGeorgia": "https://www.newsgeorgia.ge/",        # ռուսերեն
+    "Police.ge": "https://police.ge/news",
 }
 
-# Վրացալեզու հաստատված հանրային Telegram ալիքներ (առանց @-ի)
+# Հաստատված հանրային վրացալեզու Telegram ալիքներ (առանց @-ի)
 TELEGRAM_CHANNELS = [
     "RadioTavisupleba",
     "rustavi2_news",
+    "SputnikSaqartvelo",
+    "businessmediageo",
+    "Netgazeti_Batumelebi",
+    "sulinfoge",
+    "tvPirveli_ge",
+    "MtavariNow",
 ]
 
 SKIP_PATH_PARTS = (
@@ -192,19 +178,19 @@ SKIP_PATH_PARTS = (
 )
 
 
-def normalize_text(text):
+def normalize_georgian(text):
     if not text:
         return ""
     text = text.replace("\u00a0", " ").replace("\u200c", " ")
-    return " ".join(text.split())
+    return " ".join(text.split()).lower()
 
 
-def matches_primary(text):
-    return bool(PRIMARY_REGEX.search(normalize_text(text)))
+def matches_keywords(text):
+    return bool(PRIMARY_REGEX.search(normalize_georgian(text)))
 
 
-def matches_secondary(text):
-    return bool(SECONDARY_REGEX.search(normalize_text(text)))
+def matches_secondary_keywords(text):
+    return bool(SECONDARY_REGEX.search(normalize_georgian(text)))
 
 
 def clean_html(raw_html):
@@ -272,6 +258,8 @@ def save_seen_urls(seen_list):
 
 def fetch_article_text(url, fallback_text=""):
     fallback_trimmed = fallback_text[:MAX_FALLBACK_CHARS]
+    if "news.google.com" in urlparse(url).netloc.lower():
+        return fallback_trimmed, True
     try:
         resp = requests.get(url, headers=HEADERS, timeout=12)
         if resp.status_code != 200:
@@ -313,7 +301,7 @@ def fetch_rss_matches(hours=LOOKBACK_HOURS, seen_set=None):
                 print(f"RSS HTTP {resp.status_code}: {source}")
                 continue
             feed = feedparser.parse(resp.content)
-            for entry in feed.entries[:30]:
+            for entry in feed.entries[:25]:
                 link = (entry.get("link") or "").strip()
                 if not link or link in seen_set or link in batch_urls:
                     continue
@@ -334,7 +322,7 @@ def fetch_rss_matches(hours=LOOKBACK_HOURS, seen_set=None):
                     content_val = clean_html(entry["content"][0].get("value", ""))
                 combined = f"{title}\n{summary}\n{content_val}".strip()
 
-                if matches_primary(combined):
+                if matches_keywords(combined):
                     batch_urls.add(link)
                     matched.append({
                         "type": "web",
@@ -344,7 +332,7 @@ def fetch_rss_matches(hours=LOOKBACK_HOURS, seen_set=None):
                         "prefetched_text": None,
                         "url": link,
                     })
-                elif ENABLE_SECONDARY_FILTER and matches_secondary(combined):
+                elif ENABLE_SECONDARY_FILTER and matches_secondary_keywords(combined):
                     if secondary_fetches >= MAX_SECONDARY_FETCHES:
                         continue
                     secondary_fetches += 1
@@ -354,7 +342,7 @@ def fetch_rss_matches(hours=LOOKBACK_HOURS, seen_set=None):
                     if not fetched_ok:
                         continue
                     batch_urls.add(link)
-                    if matches_primary(full_text):
+                    if matches_keywords(full_text):
                         matched.append({
                             "type": "web",
                             "source": source,
@@ -374,6 +362,57 @@ def fetch_rss_matches(hours=LOOKBACK_HOURS, seen_set=None):
     return matched, skipped_urls, secondary_fetches
 
 
+def fetch_google_news_rss_fallback(source, site_url, seen_set=None, batch_urls=None):
+    if seen_set is None:
+        seen_set = set()
+    if batch_urls is None:
+        batch_urls = set()
+    domain = normalize_host(site_url)
+    if not domain:
+        return [], []
+    query = quote_plus(f"site:{domain} when:1d")
+    gnews_url = f"https://news.google.com/rss/search?q={query}&hl=ka&gl=GE&ceid=GE:ka"
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+    matched = []
+    skipped_urls = []
+    try:
+        resp = requests.get(gnews_url, headers=HEADERS, timeout=10)
+        if resp.status_code != 200:
+            print(f"GNews fallback HTTP {resp.status_code}: {source}")
+            return [], []
+        feed = feedparser.parse(resp.content)
+        print(f"GNews fallback {source} ({domain}): {len(feed.entries)} entries")
+        for entry in feed.entries[:30]:
+            link = (entry.get("link") or "").strip()
+            if not link or link in seen_set or link in batch_urls:
+                continue
+            parsed_time = entry.get("published_parsed") or entry.get("updated_parsed")
+            if parsed_time:
+                published = datetime.fromtimestamp(
+                    calendar.timegm(parsed_time), tz=timezone.utc
+                )
+                if published < cutoff:
+                    continue
+            title = clean_html(entry.get("title", ""))
+            summary = clean_html(entry.get("summary", "") or entry.get("description", ""))
+            combined = f"{title}\n{summary}".strip()
+            batch_urls.add(link)
+            if matches_keywords(combined):
+                matched.append({
+                    "type": "web",
+                    "source": f"{source} (via Google News)",
+                    "title": title,
+                    "fallback_text": combined[:MAX_FALLBACK_CHARS],
+                    "prefetched_text": combined[:MAX_FALLBACK_CHARS],
+                    "url": link,
+                })
+            else:
+                skipped_urls.append(link)
+    except Exception as e:
+        print(f"GNews fallback error {source}: {type(e).__name__}")
+    return matched, skipped_urls
+
+
 def fetch_html_matches(seen_set=None, secondary_fetches_used=0):
     if seen_set is None:
         seen_set = set()
@@ -383,17 +422,23 @@ def fetch_html_matches(seen_set=None, secondary_fetches_used=0):
     secondary_fetches = secondary_fetches_used
 
     for source, url in HTML_SOURCES.items():
+        used_fallback = False
         try:
-            resp = requests.get(url, headers=HEADERS, timeout=12)
+            resp = requests.get(url, headers=HEADERS, timeout=10)
             if resp.status_code != 200:
                 print(f"HTML HTTP {resp.status_code}: {source}")
+                if ENABLE_GOOGLE_NEWS_FALLBACK:
+                    fb_m, fb_s = fetch_google_news_rss_fallback(
+                        source, url, seen_set=seen_set, batch_urls=batch_urls
+                    )
+                    matched.extend(fb_m)
+                    skipped_urls.extend(fb_s)
                 continue
 
             soup = BeautifulSoup(resp.content, "html.parser")
             for tag in soup(["script", "style", "noscript", "nav", "footer", "form"]):
                 tag.decompose()
 
-            # Հավաքում ենք նույն կայքի հոդվածների հղումներն ու պահում ամենաերկար վերնագիրը
             link_titles = {}
             for a in soup.find_all("a", href=True):
                 raw_href = a["href"].strip()
@@ -402,7 +447,7 @@ def fetch_html_matches(seen_set=None, secondary_fetches_used=0):
                 full_url, _ = urldefrag(urljoin(resp.url, raw_href))
                 if not is_valid_article_link(full_url, resp.url):
                     continue
-                title = normalize_text(a.get_text(" ", strip=True))
+                title = normalize_georgian(a.get_text(" ", strip=True))
                 if len(title) < 20:
                     continue
                 prev = link_titles.get(full_url, "")
@@ -410,53 +455,62 @@ def fetch_html_matches(seen_set=None, secondary_fetches_used=0):
                     link_titles[full_url] = title
 
             if not link_titles:
-                print(f"HTML 0 links found (possibly JS-only page): {source}")
-                continue
-
-            unseen_count = 0
-            for link, title in link_titles.items():
-                if link in seen_set or link in batch_urls:
-                    continue
-                if unseen_count >= MAX_LINKS_PER_HTML_SITE:
-                    break
-                unseen_count += 1
-
-                if matches_primary(title):
-                    batch_urls.add(link)
-                    matched.append({
-                        "type": "web",
-                        "source": source,
-                        "title": title,
-                        "fallback_text": title[:MAX_FALLBACK_CHARS],
-                        "prefetched_text": None,
-                        "url": link,
-                    })
-                elif ENABLE_SECONDARY_FILTER and matches_secondary(title):
-                    if secondary_fetches >= MAX_SECONDARY_FETCHES:
+                print(f"HTML 0 links found (likely JS-only page): {source}")
+                used_fallback = True
+            else:
+                unseen_count = 0
+                for link, title in link_titles.items():
+                    if link in seen_set or link in batch_urls:
                         continue
-                    secondary_fetches += 1
-                    full_text, fetched_ok = fetch_article_text(
-                        link, fallback_text=title[:MAX_FALLBACK_CHARS]
-                    )
-                    if not fetched_ok:
-                        continue
-                    batch_urls.add(link)
-                    if matches_primary(full_text):
+                    if unseen_count >= MAX_LINKS_PER_HTML_SITE:
+                        break
+                    unseen_count += 1
+
+                    if matches_keywords(title):
+                        batch_urls.add(link)
                         matched.append({
                             "type": "web",
                             "source": source,
                             "title": title,
                             "fallback_text": title[:MAX_FALLBACK_CHARS],
-                            "prefetched_text": full_text,
+                            "prefetched_text": None,
                             "url": link,
                         })
+                    elif ENABLE_SECONDARY_FILTER and matches_secondary_keywords(title):
+                        if secondary_fetches >= MAX_SECONDARY_FETCHES:
+                            continue
+                        secondary_fetches += 1
+                        full_text, fetched_ok = fetch_article_text(
+                            link, fallback_text=title[:MAX_FALLBACK_CHARS]
+                        )
+                        if not fetched_ok:
+                            continue
+                        batch_urls.add(link)
+                        if matches_keywords(full_text):
+                            matched.append({
+                                "type": "web",
+                                "source": source,
+                                "title": title,
+                                "fallback_text": title[:MAX_FALLBACK_CHARS],
+                                "prefetched_text": full_text,
+                                "url": link,
+                            })
+                        else:
+                            skipped_urls.append(link)
                     else:
+                        batch_urls.add(link)
                         skipped_urls.append(link)
-                else:
-                    batch_urls.add(link)
-                    skipped_urls.append(link)
+                print(f"HTML {source}: {len(link_titles)} links, {unseen_count} new")
         except Exception as e:
             print(f"Error fetching HTML {source}: {type(e).__name__}")
+            used_fallback = True
+
+        if used_fallback and ENABLE_GOOGLE_NEWS_FALLBACK:
+            fb_m, fb_s = fetch_google_news_rss_fallback(
+                source, url, seen_set=seen_set, batch_urls=batch_urls
+            )
+            matched.extend(fb_m)
+            skipped_urls.extend(fb_s)
 
     return matched, skipped_urls
 
@@ -510,7 +564,7 @@ def fetch_telegram_matches(hours=LOOKBACK_HOURS, seen_set=None):
                     continue
 
                 batch_urls.add(link)
-                if matches_primary(text):
+                if matches_keywords(text):
                     matched.append({
                         "type": "tg",
                         "source": f"Telegram @{channel}",
@@ -529,12 +583,12 @@ def fetch_telegram_matches(hours=LOOKBACK_HOURS, seen_set=None):
 
 def format_news_with_gemini(client, candidate_models, source, title, article_text):
     prompt = f"""
-Ներկայացրու ստորև տրված վրացալեզու լրատվական կամ վերլուծական նյութը մաքուր, բնական հայերեն լրատվական ոճով։ Խուսափիր տառացի թարգմանությունից՝ օգտագործիր բնական հայերեն շարահյուսություն և մամուլի լեզվամտածողություն՝ պահպանելով բնագրի փաստական ճշգրտությունն ու բովանդակությունը։ Պաշտոնական կարճ լուրերի դեպքում ճշգրիտ ու սեղմ շարադրիր բոլոր կարևոր մասերը, իսկ ծավալուն հոդվածների ու հարցազրույցների դեպքում հստակ փոխանցիր կարևոր հատվածները։
+Ներկայացրու ստորև տրված վրացական լրատվական կամ վերլուծական նյութը մաքուր, բնական հայերեն լրատվական ոճով։ Խուսափիր տառացի թարգմանությունից՝ օգտագործիր բնական դարձվածքներ և շարահյուսություն՝ միաժամանակ անփոփոխ պահելով բնագրի փաստական ճշգրտությունն ու բովանդակությունը։ Պաշտոնական կարճ լուրերի դեպքում ճշգրիտ թարգմանիր և սեղմ շարադրիր բոլոր կարևոր մասերը, իսկ ծավալուն հոդվածների ու հարցազրույցների դեպքում հստակ փոխանցիր կարևոր հատվածները։
 
 Կանոններ.
 - Առանց քո սեփական վերլուծությունների, գնահատականների, «կարևորության մակարդակի», էմոջիների, markdown նշանների (** կամ ##) և ավելորդ ներածությունների։
 - Ուղիղ շարադրիր փաստերը՝ պահպանելով պաշտոնյաների անունները, պաշտոնները և առանցքային ուղիղ մեջբերումները («...»,- նշել է նա։)։
-- Հանիր երկրորդական դատողությունները, կրկնություններն ու դատարկ հուզական-քարոզչական պիտակները։ Անփոփոխ պահպանիր առանցքային թվերը, տոկոսները, ժամկետները, ենթակառուցվածքների անունները (ճանապարհներ, երկաթուղի, նավահանգիստներ, կամուրջներ, անցակետեր, խողովակաշարեր), համաձայնագրերը, պաշտոնական կոչերն ու վերջնական եզրակացությունը։
+- Հանիր երկրորդական դատողությունները, կրկնություններն ու դատարկ հուզական-քարոզչական պիտակները։ Անփոփոխ պահպանիր բոլոր բովանդակային պնդումները, առանցքային թվերը, տոկոսները, ժամկետները, ենթակառուցվածքների անունները (ճանապարհներ, երկաթուղի, նավահանգիստներ, կամուրջներ, անցակետեր, խողովակաշարեր), համաձայնագրերը, պաշտոնյաներին ուղղված կոչերն ու վերջնական եզրակացությունը։
 - Եթե նյութը վերատպված է այլ լրատվամիջոցից, առաջին նախադասությամբ նշիր բնօրինակ լրատվամիջոցն ու հեղինակին։
 - Մի՛ ավելացրու URL հղում պատասխանի մեջ (հղումը ավտոմատ ավելացվելու է տակից)։
 - Մի՛ հորինիր ոչ մի փաստ, որը չկա բնօրինակ տեքստում։
@@ -618,23 +672,22 @@ if __name__ == "__main__":
     for skipped in rss_skipped + html_skipped + tg_skipped:
         add_seen(skipped, seen_list, seen_set)
 
-    # Հանել նույն հղման կրկնությունը տարբեր աղբյուրների (օր.՝ կայք + Telegram) միջև
-    unique_matches = []
+    all_matches = []
     seen_in_run = set()
     for item in rss_matches + html_matches + tg_matches:
         if item["url"] not in seen_in_run:
             seen_in_run.add(item["url"])
-            unique_matches.append(item)
+            all_matches.append(item)
 
-    if not unique_matches:
+    if not all_matches:
         save_seen_urls(seen_list)
         print("Վրացական աղբյուրներում բանալի բառերով նոր հրապարակումներ չկան։")
         raise SystemExit(0)
 
-    print(f"Գտնվել է բանալի բառերին համապատասխան {len(unique_matches)} նոր նյութ։")
+    print(f"Գտնվել է բանալի բառերին համապատասխան {len(all_matches)} նոր նյութ։")
     client = genai.Client(api_key=GEMINI_API_KEY)
 
-    for item in unique_matches[:MAX_ARTICLES_PER_RUN]:
+    for item in all_matches[:MAX_ARTICLES_PER_RUN]:
         full_text = item.get("prefetched_text")
         if not full_text:
             if item["type"] == "web":
