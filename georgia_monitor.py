@@ -105,7 +105,6 @@ SECONDARY_REGEX = re.compile("|".join(SECONDARY_PATTERNS))
 RSS_FEEDS = {
     "Netgazeti": "https://netgazeti.ge/feed/",
     "Batumelebi": "https://batumelebi.ge/feed/",
-    "Jnews.ge": "https://ka.jnews.ge/feed/",
 }
 
 # Վրացական լրատվական և պաշտոնական կայքեր (ուղիղ HTML ընթերցում + Google News RSS fallback)
