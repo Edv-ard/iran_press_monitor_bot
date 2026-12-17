@@ -1,0 +1,34 @@
+name: Georgia News Monitor (Every 30m)
+
+on:
+  schedule:
+    - cron: '10,40 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: georgia-news-monitor
+  cancel-in-progress: false
+
+jobs:
+  run-georgia-monitor:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt
+      - env:
+          GEORGIA_TELEGRAM_TOKEN: ${{ secrets.GEORGIA_TELEGRAM_TOKEN }}
+          GEORGIA_CHAT_ID: ${{ secrets.GEORGIA_CHAT_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python georgia_monitor.py
+      - name: Save seen URLs
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add georgia_seen.json || true
+          git diff --staged --quiet || (git commit -m "Update georgia_seen.json" && git pull --rebase && git push)
