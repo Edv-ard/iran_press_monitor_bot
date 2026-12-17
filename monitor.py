@@ -90,6 +90,7 @@ TELEGRAM_CHANNELS = [
     "sepahcybery",
     "mehrnews",
     "isna94",
+    "den_ir",
 ]
 
 
