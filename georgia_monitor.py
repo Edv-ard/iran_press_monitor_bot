@@ -10,6 +10,7 @@ import feedparser
 import requests
 from bs4 import BeautifulSoup
 from google import genai
+from google.genai import types
 
 TELEGRAM_TOKEN = os.environ["GEORGIA_TELEGRAM_TOKEN"].strip()
 CHAT_ID = os.environ["GEORGIA_CHAT_ID"].strip()
@@ -22,6 +23,7 @@ MAX_ARTICLES_PER_RUN = 10
 MAX_ARTICLE_CHARS = 25000
 MAX_FALLBACK_CHARS = 12000
 MAX_LINKS_PER_HTML_SITE = 60
+REQUEST_TIMEOUT = (4, 6)  # 4 վրկ միացում, 6 վրկ ընթերցում
 
 # Եթե HTML կայքը տա 403 / timeout / 0 հղում (JS-ով էջ), ավտոմատ կօգտվի Google News RSS-ից
 ENABLE_GOOGLE_NEWS_FALLBACK = True
@@ -29,7 +31,7 @@ ENABLE_GOOGLE_NEWS_FALLBACK = True
 # Երկրորդ փուլի ստուգում (եթե վերնագրում ուղիղ բառը չկա, բայց կա SECONDARY_PATTERNS՝
 # բացում է հոդվածն ու ներսում փնտրում PRIMARY_PATTERNS բառերը)
 ENABLE_SECONDARY_FILTER = True
-MAX_SECONDARY_FETCHES = 20
+MAX_SECONDARY_FETCHES = 10
 
 HEADERS = {
     "User-Agent": (
@@ -40,13 +42,13 @@ HEADERS = {
     "Accept-Language": "ka-GE,ka;q=0.9,en;q=0.5",
 }
 
-# Միայն տեքստային, գործող և անվճար սակագնով աշխատող Gemini մոդելները
+# Ամենաարագ և թարգմանության/ամփոփման համար հարմար անվճար մոդելները դրված են առաջինը
 CANDIDATE_MODELS = [
-    "gemini-4-hydrogen",
     "gemini-3.5-flash-lite",
-    "gemini-3.8-flash",
-    "gemini-3.6-flash",
     "gemini-3.1-flash-lite",
+    "gemini-3.6-flash",
+    "gemini-3.8-flash",
+    "gemini-4-hydrogen",
 ]
 
 # Հիմնական բանալի բառեր — ՄԻԱՅՆ վրացերեն (արմատային regex՝ հոլովված ձևերն էլ բռնելու համար)
@@ -67,8 +69,9 @@ PRIMARY_PATTERNS = [
     r"ყარაბაღ",
     r"შუა\s+დერეფ",
     r"ბაქო[\s\-–]+თბილისი[\s\-–]+ყარს",
-    r"ლარს",
-    r"ლარსის\s+საბაჟო",
+    r"(?<![ა-ჰ])ლარს(?:ი|ს|მა|ზე|ში|თან|ამდე)",
+    r"ზემო\s+ლარს",
+    r"სტეფანწმინდა[\s\-–]+ლარს",
 ]
 
 # 2-րդ փուլի ուղղորդող բառեր — ՄԻԱՅՆ վրացերեն
@@ -261,7 +264,7 @@ def fetch_article_text(url, fallback_text=""):
     if "news.google.com" in urlparse(url).netloc.lower():
         return fallback_trimmed, True
     try:
-        resp = requests.get(url, headers=HEADERS, timeout=12)
+        resp = requests.get(url, headers=HEADERS, timeout=REQUEST_TIMEOUT)
         if resp.status_code != 200:
             print(f"Article HTTP {resp.status_code}: {url}")
             return fallback_trimmed, False
@@ -296,7 +299,7 @@ def fetch_rss_matches(hours=LOOKBACK_HOURS, seen_set=None):
 
     for source, url in RSS_FEEDS.items():
         try:
-            resp = requests.get(url, headers=HEADERS, timeout=12)
+            resp = requests.get(url, headers=HEADERS, timeout=REQUEST_TIMEOUT)
             if resp.status_code != 200:
                 print(f"RSS HTTP {resp.status_code}: {source}")
                 continue
@@ -376,7 +379,7 @@ def fetch_google_news_rss_fallback(source, site_url, seen_set=None, batch_urls=N
     matched = []
     skipped_urls = []
     try:
-        resp = requests.get(gnews_url, headers=HEADERS, timeout=10)
+        resp = requests.get(gnews_url, headers=HEADERS, timeout=REQUEST_TIMEOUT)
         if resp.status_code != 200:
             print(f"GNews fallback HTTP {resp.status_code}: {source}")
             return [], []
@@ -424,7 +427,7 @@ def fetch_html_matches(seen_set=None, secondary_fetches_used=0):
     for source, url in HTML_SOURCES.items():
         used_fallback = False
         try:
-            resp = requests.get(url, headers=HEADERS, timeout=10)
+            resp = requests.get(url, headers=HEADERS, timeout=REQUEST_TIMEOUT)
             if resp.status_code != 200:
                 print(f"HTML HTTP {resp.status_code}: {source}")
                 if ENABLE_GOOGLE_NEWS_FALLBACK:
@@ -530,7 +533,7 @@ def fetch_telegram_matches(hours=LOOKBACK_HOURS, seen_set=None):
             continue
         url = f"https://t.me/s/{channel}"
         try:
-            resp = requests.get(url, headers=HEADERS, timeout=12)
+            resp = requests.get(url, headers=HEADERS, timeout=REQUEST_TIMEOUT)
             if resp.status_code != 200:
                 print(f"TG HTTP {resp.status_code}: @{channel}")
                 continue
@@ -606,19 +609,21 @@ def format_news_with_gemini(client, candidate_models, source, title, article_tex
 """
     last_err = None
     for model_name in candidate_models:
-        for attempt in range(3):
-            try:
-                response = client.models.generate_content(
-                    model=model_name,
-                    contents=prompt,
-                )
-                if response and response.text:
-                    print(f"Success with model: {model_name}")
-                    return response.text.strip()
-            except Exception as e:
-                print(f"Model {model_name} (attempt {attempt + 1}/3) failed: {e}")
-                last_err = e
-                time.sleep(3 + attempt * 2)
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+            )
+            if response and response.text:
+                print(f"Success with model: {model_name}")
+                return response.text.strip()
+        except Exception as e:
+            err_str = str(e)
+            print(f"Model {model_name} failed: {err_str[:250]}")
+            last_err = e
+            if "404" in err_str or "429" in err_str or "RESOURCE_EXHAUSTED" in err_str:
+                continue
+            time.sleep(2)
 
     print(f"Զգուշացում․ չհաջողվեց մշակել նյութը։ Վերջին սխալը՝ {last_err}")
     return None
@@ -685,7 +690,13 @@ if __name__ == "__main__":
         raise SystemExit(0)
 
     print(f"Գտնվել է բանալի բառերին համապատասխան {len(all_matches)} նոր նյութ։")
-    client = genai.Client(api_key=GEMINI_API_KEY)
+    client = genai.Client(
+        api_key=GEMINI_API_KEY,
+        http_options=types.HttpOptions(
+            timeout=30000,
+            retry_options=types.HttpRetryOptions(attempts=1),
+        ),
+    )
 
     for item in all_matches[:MAX_ARTICLES_PER_RUN]:
         full_text = item.get("prefetched_text")
