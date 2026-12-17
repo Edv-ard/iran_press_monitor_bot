@@ -119,6 +119,7 @@ TELEGRAM_CHANNELS = [
     "mehrnews",
     "isna94",
     "den_ir",
+    "YjcNewsChannel",
 ]
 
 
