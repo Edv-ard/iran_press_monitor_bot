@@ -44,11 +44,11 @@ HEADERS = {
 
 # Ամենաարագ և թարգմանության/ամփոփման համար հարմար անվճար մոդելները դրված են առաջինը
 CANDIDATE_MODELS = [
-    "gemini-3.5-flash-lite",
-    "gemini-3.1-flash-lite",
-    "gemini-3.6-flash",
-    "gemini-3.8-flash",
     "gemini-4-hydrogen",
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-3.1-flash-lite",
 ]
 
 # Հիմնական բանալի բառեր — ՄԻԱՅՆ վրացերեն (արմատային regex՝ հոլովված ձևերն էլ բռնելու համար)
