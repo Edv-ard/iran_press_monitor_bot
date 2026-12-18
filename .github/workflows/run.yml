@@ -29,8 +29,11 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: python monitor.py
       - name: Save seen URLs
+        if: always()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add seen_urls.json || true
+          for f in seen_urls.json recent_sent.json; do
+            [ -f "$f" ] && git add "$f"
+          done
           git diff --staged --quiet || (git commit -m "Update seen URLs" && git pull --rebase && git push)
