@@ -15,6 +15,7 @@ import requests
 import urllib3
 from bs4 import BeautifulSoup
 from google import genai
+from google.genai import types
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
@@ -33,7 +34,7 @@ MAX_FALLBACK_CHARS = 12000
 RECENT_SENT_FILE = "recent_sent.json"
 RECENT_SENT_HOURS = 48.0       # Վերջին 48 ժամում ուղարկվածների հետ համեմատել
 MAX_RECENT_SENT = 40           # Առավելագույն քանակը՝ տոկեններ խնայելու համար
-SEND_DUPLICATE_NOTICE = True  # False = լուռ բաց թողնել, True = ուղարկել 1 տողանոց «Վերատպում․..» նշում
+SEND_DUPLICATE_NOTICE = True   # False = լուռ բաց թողնել, True = ուղարկել 1 տողանոց «Վերատպում․..» նշում
 
 REQUEST_TIMEOUT = (6, 10)  # (connect timeout, read timeout)
 MAX_WORKERS = 6            # Բալանսավորված զուգահեռություն՝ արագ աշխատանք առանց կայքերի WAF-ը գրգռելու
@@ -58,12 +59,18 @@ HEADERS = {
     "Cache-Control": "no-cache",
 }
 
-# Միայն տեքստային, գործող և անվճար սակագնով աշխատող Gemini մոդելները
-CANDIDATE_MODELS = [
-    "gemini-4-hydrogen",
+# 1-ին փուլ՝ արագ և մեծ լիմիտով զտիչ (միայն կրկնությունների ստուգման համար)
+FILTER_MODELS = [
     "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+]
+
+# 2-րդ փուլ՝ որակյալ թարգմանություն (միայն զտիչն անցած իրական նոր նյութերի համար)
+TRANSLATE_MODELS = [
+    "gemini-4-hydrogen",
     "gemini-3.8-flash",
     "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
 ]
 
@@ -464,6 +471,7 @@ def save_seen_urls(seen_list):
     with open(SEEN_FILE, "w", encoding="utf-8") as f:
         json.dump(trimmed, f, ensure_ascii=False, indent=2)
 
+
 def load_recent_sent():
     if os.path.exists(RECENT_SENT_FILE):
         try:
@@ -493,29 +501,67 @@ def save_recent_sent(recent_list):
         json.dump(trimmed, f, ensure_ascii=False, indent=2)
 
 
-def parse_gemini_result(raw_text, recent_items):
+def call_gemini_models(client, models, prompt, exhausted_models):
+    last_err = None
+    for model_name in models:
+        if model_name in exhausted_models:
+            continue
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+            )
+            if response and response.text:
+                print(f"Success with model: {model_name}")
+                return response.text.strip()
+        except Exception as e:
+            err_str = str(e)
+            print(f"Model {model_name} failed: {err_str[:250]}")
+            last_err = e
+            if (
+                "429" in err_str
+                or "RESOURCE_EXHAUSTED" in err_str
+                or "404" in err_str
+                or "NOT_FOUND" in err_str
+            ):
+                exhausted_models.add(model_name)
+                print(f"Model marked unavailable for this run: {model_name}")
+                continue
+            time.sleep(2)
+
+    print(f"Զգուշացում․ չհաջողվեց ստանալ պատասխան մոդելներից։ Վերջին սխալը՝ {last_err}")
+    return None
+
+
+def parse_screen_result(raw_text, recent_items):
+    text = (raw_text or "").strip()
+    if not text:
+        return {"status": "new"}
+
+    first_line = text.partition("\n")[0].strip().strip("*#` ")
+    if recent_items and first_line.upper().startswith("DUPLICATE"):
+        after_colon = first_line.split(":", 1)[1].strip() if ":" in first_line else first_line
+        m = re.search(r"\b(\d+)\b", after_colon)
+        if m:
+            idx = int(m.group(1))
+            if 1 <= idx <= len(recent_items):
+                reason = after_colon.split("|", 1)[1].strip() if "|" in after_colon else ""
+                return {
+                    "status": "duplicate",
+                    "ref_item": recent_items[idx - 1],
+                    "reason": reason,
+                }
+
+    return {"status": "new"}
+
+
+def parse_translation_result(raw_text):
     text = (raw_text or "").strip()
     if not text:
         return None
 
     first_line, _, rest = text.partition("\n")
     first_clean = first_line.strip().strip("*#` ")
-
-    if first_clean.upper().startswith("DUPLICATE"):
-        if len(rest.strip()) < 200:
-            if not recent_items:
-                return None
-            after_colon = first_clean.split(":", 1)[1].strip() if ":" in first_clean else first_clean
-            m = re.search(r"\b(\d+)\b", after_colon)
-            ref_item = None
-            if m:
-                idx = int(m.group(1))
-                if 1 <= idx <= len(recent_items):
-                    ref_item = recent_items[idx - 1]
-            if ref_item is None:
-                return None
-            reason = after_colon.split("|", 1)[1].strip() if "|" in after_colon else ""
-            return {"status": "duplicate", "ref_item": ref_item, "reason": reason}
 
     if first_clean.upper().startswith("DIGEST:"):
         digest = first_clean.split(":", 1)[1].strip()
@@ -524,11 +570,11 @@ def parse_gemini_result(raw_text, recent_items):
             return None
         if not digest:
             digest = " ".join(body.split())[:220]
-        return {"status": "new", "text": body, "digest": digest[:300]}
+        return {"text": body, "digest": digest[:300]}
 
-    # Պահուստային՝ եթե մոդելը մոռանա DIGEST: տողը, նյութը չի կորչի
     fallback_digest = " ".join(text.split())[:220]
-    return {"status": "new", "text": text, "digest": fallback_digest}
+    return {"text": text, "digest": fallback_digest}
+
 
 def fetch_article_text(url, fallback_text=""):
     fallback_trimmed = fallback_text[:MAX_FALLBACK_CHARS]
@@ -1003,29 +1049,41 @@ def fetch_telegram_matches(hours=LOOKBACK_HOURS, seen_set=None):
     return matched, list(dict.fromkeys(skipped))
 
 
-def format_news_with_gemini(client, candidate_models, source, title, article_text, recent_items=None):
-    recent_items = recent_items or []
-    recent_block = ""
-    if recent_items:
-        lines = [
-            f"{i}. [{item.get('source', '')}] {item.get('digest', '')}"
-            for i, item in enumerate(recent_items, 1)
-        ]
-        recent_block = f"""
-Վերջին 48 ժամում արդեն ուղարկված նյութերի ցանկ․
+def screen_news_with_gemini(client, filter_models, source, title, article_text, recent_items, exhausted_models):
+    if not recent_items:
+        return {"status": "new"}
+
+    lines = [
+        f"{i}. [{item.get('source', '')}] {item.get('digest', '')}"
+        for i, item in enumerate(recent_items, 1)
+    ]
+    prompt = f"""
+Ստուգիր՝ արդյոք ներքևում տրված իրանական լրատվական նյութը վերատպում կամ վերաշարադրանք է վերջին 48 ժամում արդեն ուղարկված նյութերից որևէ մեկի։
+
+Արդեն ուղարկված նյութերի ցանկ․
 {chr(10).join(lines)}
 
-Կրկնության ստուգում (շատ խիստ կանոն).
-- Սկզբում ստուգիր՝ արդյոք ներկայացվող նյութը պարզապես վերատպում կամ վերաշարադրանք է վերևի ցանկի նյութերից մեկի (նույն խոսնակը/աղբյուրը, նույն հայտարարությունը կամ իրադարձությունը և նույն բովանդակությունը)։
-- Եթե կա թեկուզ մեկ նոր փաստ, նոր մեջբերում, նոր թիվ, նոր ժամկետ, լրացուցիչ արձագանք կամ այլ պաշտոնյայի մեկնաբանություն, ապա սա կրկնություն ՉԷ․ մշակիր սովորականի պես։
-- ՄԻԱՅՆ այն դեպքում, երբ ոչ մի էական նոր փաստ չկա և նյութը նույնական է ցանկի որևէ կետի հետ, պատասխանիր ՄԻԱՅՆ մեկ տողով՝
+Շատ խիստ կանոններ.
+- Համարիր DUPLICATE ՄԻԱՅՆ այն դեպքում, երբ սա նույն խոսնակի/աղբյուրի նույն հայտարարությունը կամ նույն իրադարձությունն է՝ առանց որևէ էական նոր փաստի։
+- Եթե կա թեկուզ մեկ նոր փաստ, նոր մեջբերում, նոր թիվ, նոր ժամկետ, լրացուցիչ արձագանք կամ այլ պաշտոնյայի մեկնաբանություն, ապա պատասխանիր ՄԻԱՅՆ մեկ բառով՝ NEW։
+- Եթե կրկնություն է, պատասխանիր ՄԻԱՅՆ մեկ տողով՝
 DUPLICATE: <համարը> | <2-5 բառով նյութի էությունը հայերեն>
 (օրինակ՝ DUPLICATE: 1 | Բորուջերդիի հայտարարությունը Զանգեզուրի մասին)
-"""
+- Ոչ մի այլ տեքստ կամ բացատրություն մի՛ գրիր։
 
+Աղբյուր՝ {source}
+Վերնագիր՝ {title}
+Տեքստ՝
+{article_text[:4000]}
+"""
+    raw = call_gemini_models(client, filter_models, prompt, exhausted_models)
+    return parse_screen_result(raw, recent_items)
+
+
+def format_news_with_gemini(client, translate_models, source, title, article_text, exhausted_models):
     prompt = f"""
 Ներկայացրու ստորև տրված իրանական լրատվական կամ վերլուծական նյութը մաքուր, բնական հայերեն լրատվական ոճով։ Պաշտոնական կարճ լուրերի դեպքում ճշգրիտ թարգմանիր և սեղմ շարադրիր բոլոր կարևոր մասերը, իսկ ծավալուն հոդվածների ու հարցազրույցների դեպքում պարտադիր չէ բառացի կամ ամբողջական թարգմանություն անել․ խնդիրը նյութի կարևոր հատվածների հստակ ու ճշգրիտ փոխանցումն է։
-{recent_block}
+
 Կանոններ.
 - Առանց քո սեփական վերլուծությունների, գնահատականների, «կարևորության մակարդակի», էմոջիների, markdown նշանների (** կամ ##) և ավելորդ ներածությունների։
 - Ուղիղ շարադրիր փաստերը՝ պահպանելով պաշտոնյաների անունները, պաշտոնները և առանցքային ուղիղ մեջբերումները («...»,- նշել է նա։)։
@@ -1040,7 +1098,7 @@ DUPLICATE: <համարը> | <2-5 բառով նյութի էությունը հա
 - Եթե սա թեզիսային վերլուծական կամ հեղինակային հոդված է՝ առաջին նախադասությամբ նշիր լրատվամիջոցը, հեղինակին (եթե կա) և թեման, ապա գծիկներով (-) հստակ փոխանցիր կարևորագույն փաստարկներն ու եզրակացությունները (կետերի քանակն արհեստականորեն մի՛ սահմանափակիր, և ամեն կետի սկզբում մի՛ կրկնիր «Հեղինակը նշում է» ձևակերպումը)։
 - Եթե հոդվածն ունի խառը կառուցվածք՝ հիմնական թեզերը տուր գծիկներով (-), իսկ կարևոր մեջբերումները, ամփոփ պատճառաբանությունները, կոնկրետ առաջարկներն ու վերջնական կոչերը՝ առանձին կարճ պարբերություններով։
 
-Պատասխանի առաջին տողը (եթե կրկնություն ՉԷ).
+Պատասխանի առաջին տողը.
 - Նյութի հիմնական տեքստից առաջ ամենաառաջին տողով գրիր մեկ կարճ նախադասություն հետևյալ ձևաչափով․
 DIGEST: <խոսնակը կամ լրատվամիջոցը, գլխավոր փաստն ու առանցքային թիվը/թեման>
 - Ապա թող մեկ դատարկ տող և նոր շարադրիր հայերեն նյութը։
@@ -1050,24 +1108,8 @@ DIGEST: <խոսնակը կամ լրատվամիջոցը, գլխավոր փաստ
 Տեքստ՝
 {article_text}
 """
-    last_err = None
-    for model_name in candidate_models:
-        for attempt in range(3):
-            try:
-                response = client.models.generate_content(
-                    model=model_name,
-                    contents=prompt,
-                )
-                if response and response.text:
-                    print(f"Success with model: {model_name}")
-                    return response.text.strip()
-            except Exception as e:
-                print(f"Model {model_name} (attempt {attempt + 1}/3) failed: {e}")
-                last_err = e
-                time.sleep(3 + attempt * 2)
-
-    print(f"Զգուշացում․ չհաջողվեց մշակել նյութը։ Վերջին սխալը՝ {last_err}")
-    return None
+    raw = call_gemini_models(client, translate_models, prompt, exhausted_models)
+    return parse_translation_result(raw)
 
 
 def send_telegram(text):
@@ -1132,8 +1174,15 @@ if __name__ == "__main__":
         raise SystemExit(0)
 
     print(f"Գտնվել է բանալի բառերին համապատասխան {len(unique_matches)} նոր նյութ։")
-    client = genai.Client(api_key=GEMINI_API_KEY)
+    client = genai.Client(
+        api_key=GEMINI_API_KEY,
+        http_options=types.HttpOptions(
+            timeout=30000,
+            retry_options=types.HttpRetryOptions(attempts=1),
+        ),
+    )
 
+    exhausted_models = set()
     sent_count = 0
     dup_count = 0
     for item in unique_matches[:MAX_ARTICLES_PER_RUN]:
@@ -1144,24 +1193,22 @@ if __name__ == "__main__":
         else:
             full_text = item["fallback_text"]
 
-        raw_response = format_news_with_gemini(
+        # Փուլ 1․ արագ/մեծ լիմիտով զտիչ (միայն DUPLICATE ստուգում)
+        screened = screen_news_with_gemini(
             client,
-            CANDIDATE_MODELS,
+            FILTER_MODELS,
             item["source"],
             item["title"],
             full_text,
-            recent_items=recent_list,
+            recent_list,
+            exhausted_models,
         )
 
-        parsed = parse_gemini_result(raw_response, recent_list)
-        if not parsed:
-            continue
-
-        if parsed["status"] == "duplicate":
+        if screened["status"] == "duplicate":
             dup_count += 1
-            ref = parsed["ref_item"]
+            ref = screened["ref_item"]
             ref_source = ref.get("source", "նախկին աղբյուր")
-            label = parsed["reason"] or ref.get("digest", "")[:90]
+            label = screened["reason"] or ref.get("digest", "")[:90]
             print(f"DUPLICATE: {item['source']} == {ref_source} | {item['url']}")
 
             if SEND_DUPLICATE_NOTICE:
@@ -1175,7 +1222,19 @@ if __name__ == "__main__":
                 save_seen_urls(seen_list)
             continue
 
-        final_msg = f"{parsed['text']}\n{item['url']}"
+        # Փուլ 2․ որակյալ թարգմանություն միայն իրական նոր նյութերի համար
+        translated = format_news_with_gemini(
+            client,
+            TRANSLATE_MODELS,
+            item["source"],
+            item["title"],
+            full_text,
+            exhausted_models,
+        )
+        if not translated:
+            continue
+
+        final_msg = f"{translated['text']}\n{item['url']}"
         if send_telegram(final_msg):
             add_seen(item["seen_key"], seen_list, seen_set)
             save_seen_urls(seen_list)
@@ -1184,7 +1243,7 @@ if __name__ == "__main__":
                 "date": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
                 "source": item["source"],
                 "title": item["title"],
-                "digest": parsed["digest"],
+                "digest": translated["digest"],
                 "url": item["url"],
             })
             save_recent_sent(recent_list)
@@ -1195,5 +1254,5 @@ if __name__ == "__main__":
     save_recent_sent(recent_list)
     print(
         f"Ավարտվեց՝ ուղարկվեց {sent_count}, կրկնություն={dup_count}, "
-        f"ընդամենը {time.time() - started:.1f} վրկ։"
+        f"սպառված մոդելներ={sorted(exhausted_models)}, ընդամենը {time.time() - started:.1f} վրկ։"
     )
