@@ -1,8 +1,10 @@
 import calendar
 import json
 import os
+import re
 import time
 from datetime import datetime, timedelta, timezone
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 import feedparser
 import requests
@@ -14,16 +16,18 @@ CHAT_ID = os.environ["CHAT_ID"].strip()
 GEMINI_API_KEY = os.environ["GEMINI_API_KEY"].strip()
 
 SEEN_FILE = "seen_urls.json"
-MAX_SEEN_ITEMS = 5000
-LOOKBACK_HOURS = 2.0
-MAX_ARTICLES_PER_RUN = 10
+MAX_SEEN_ITEMS = 10000
+LOOKBACK_HOURS = 12.0  # Առաջին փորձին երեկվա բաց թողնվածները (օր. Mehr 7041951) որսալու համար կարող ես ժամանակավոր դնել 24.0
+MAX_ARTICLES_PER_RUN = 15
 MAX_ARTICLE_CHARS = 25000
 MAX_FALLBACK_CHARS = 12000
+REQUEST_TIMEOUT = (6, 10)  # (connect timeout, read timeout)
 
 # Երկրորդ փուլի ստուգում (եթե վերնագրում/լիդում հիմնական բառերը չկան, բայց կան SECONDARY_KEYWORDS՝
 # բացում է հոդվածն ու ներսում փնտրում KEYWORDS-ը)։ Անջատելու համար դարձրու False։
 ENABLE_SECONDARY_FILTER = True
-MAX_SECONDARY_FETCHES = 25
+MAX_SECONDARY_FETCHES = 40
+MAX_SECONDARY_PER_FEED = 8
 
 HEADERS = {
     "User-Agent": (
@@ -42,20 +46,42 @@ CANDIDATE_MODELS = [
     "gemini-3.1-flash-lite",
 ]
 
-# Բանալի բառեր (Substring համընկնումը ծածկում է նաև ارمنستان* տարբերակները)
+# Պարսկական/լատինական տառերի հավաքածու՝ բառասահմանային regex-ի համար
+PERSIAN_WORD_CHARS = r"اآبپتثجچحخدذرزژسشصضطظعغفقکگلمنوهیةءؤئa-z0-9"
+
+# Բանալի բառեր (Substring համընկնում)
+# Ուշադրություն․ normalize_persian-ը آ->ا, ئ->ی և \u200c->" " է դարձնում
 KEYWORDS = [
     "ارمنستان",
     "پاشینیان",
     "زنگزور",
+    "زنگه زور",
     "دالان ترامپ",
     "کریدور ترامپ",
+    "مسیر ترامپ",
+    "گذرگاه ترامپ",
+    "تقاطع صلح",
+    "چهارراه صلح",
     "ارمنی",
     "ایروان",
     "ارامنه",
     "جمهوری آذربایجان",
+    "سیونیک",
+    "قره باغ",
+    "آرتساخ",
+    "نوردوز",
+    "آگاراک",
 ]
 
-# 2-րդ փուլի ուղղորդող բառեր
+# Կարճ կամ երկիմաստ հիմնական բառեր՝ միայն ամբողջական բառով համընկնումով
+KEYWORDS_WORD_BOUNDARY = [
+    "تریپ",
+    "tripp",
+    "مغری",
+    "میغری",
+]
+
+# 2-րդ փուլի ուղղորդող բառեր (Substring համընկնում)
 SECONDARY_KEYWORDS = [
     "قفقاز",
     "باکو",
@@ -64,17 +90,40 @@ SECONDARY_KEYWORDS = [
     "دالان",
     "ترانزیت",
     "گذرگاه",
+]
+
+# 2-րդ փուլի բառասահմանային բառեր (որ «ارس»-ը չբռնի فارس, فارسی, ارسال, مدارس, پارس բառերը)
+SECONDARY_KEYWORDS_WORD_BOUNDARY = [
     "ارس",
 ]
 
 # Իրանական լրատվական, վերլուծական և տնտեսական աղբյուրների RSS հոսքերը
 RSS_FEEDS = {
-    # Պաշտոնական և առաջատար գործակալություններ
+    # Mehr News — ընդհանուր + մասնագիտացված բաժիններ
+    "Mehr (ایران در جهان)": "https://www.mehrnews.com/rss/tp/72",
+    "Mehr (اوراسیا)": "https://www.mehrnews.com/rss/tp/528",
+    "Mehr (آسیای غربی)": "https://www.mehrnews.com/rss/tp/522",
+    "Mehr (سیاست خارجی)": "https://www.mehrnews.com/rss/tp/40",
+    "Mehr (بین الملل)": "https://www.mehrnews.com/rss/tp/8",
+    "Mehr": "https://www.mehrnews.com/rss",
+
+    # IRNA — ընդհանուր + մասնագիտացված բաժիններ
+    "IRNA (سیاست خارجی)": "https://www.irna.ir/rss/tp/1003421",
+    "IRNA (آسیای میانه)": "https://www.irna.ir/rss/tp/1001748",
+    "IRNA (آسیای غربی)": "https://www.irna.ir/rss/tp/4",
+    "IRNA (جهان)": "https://www.irna.ir/rss/tp/1",
     "IRNA": "https://www.irna.ir/rss",
+
+    # Khabar Online — ընդհանուր + մասնագիտացված բաժիններ
+    "Khabar Online (آسیای میانه و قفقاز)": "https://www.khabaronline.ir/rss/tp/61",
+    "Khabar Online (دیپلماسی)": "https://www.khabaronline.ir/rss/tp/62",
+    "Khabar Online (بین‌الملل)": "https://www.khabaronline.ir/rss/tp/5",
+    "Khabar Online": "https://www.khabaronline.ir/rss",
+
+    # Այլ պաշտոնական և առաջատար գործակալություններ
     "ISNA": "https://www.isna.ir/rss",
     "Tasnim": "https://www.tasnimnews.ir/fa/rss/feed/0/8/0/rss",
     "Fars News": "https://farsnews.ir/rss",
-    "Mehr": "https://www.mehrnews.com/rss",
     "ILNA": "https://www.ilna.ir/rss",
     "IRIB News": "https://www.iribnews.ir/fa/rss/allnews",
     "YJC": "https://www.yjc.ir/fa/rss/allnews",
@@ -83,10 +132,9 @@ RSS_FEEDS = {
 
     # Տեղեկատվական-վերլուծական հարթակներ և պարբերականներ
     "Tabnak": "https://www.tabnak.ir/fa/rss/allnews",
-    "Khabar Online": "https://www.khabaronline.ir/rss",
     "Asriran": "https://www.asriran.com/fa/rss/allnews",
     "Entekhab": "https://www.entekhab.ir/fa/rss/allnews",
-    "Alef": "https://www.alef.ir/rss/latest.xml",
+    "Alef": "https://www.alef.ir/rss/latest/all.xml",
     "Mashregh News": "https://www.mashreghnews.ir/rss",
     "Etemad Online": "https://www.etemadonline.com/fa/feeds/",
     "Jamaran": "https://www.jamaran.news/fa/feeds/",
@@ -129,28 +177,61 @@ def normalize_persian(text):
     replacements = {
         "ي": "ی",
         "ى": "ی",
+        "ئ": "ی",
         "ك": "ک",
+        "آ": "ا",
         "أ": "ا",
         "إ": "ا",
+        "ة": "ه",
+        "\u0640": "",
         "\u200c": " ",
+        "\u200e": " ",
+        "\u200f": " ",
     }
     for old, new in replacements.items():
         text = text.replace(old, new)
+    text = re.sub(r"[\u064b-\u065f\u0670]", "", text)
     return " ".join(text.split()).lower()
 
 
+def normalize_url(url):
+    if not url:
+        return ""
+    url = url.strip()
+    try:
+        parts = urlsplit(url)
+        clean_query = urlencode(
+            [(k, v) for k, v in parse_qsl(parts.query) if not k.lower().startswith("utm_")]
+        )
+        path = unquote(parts.path).rstrip("/")
+        return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), path, clean_query, ""))
+    except Exception:
+        return url.rstrip("/")
+
+
+def compile_word_pattern(word):
+    w = normalize_persian(word)
+    return re.compile(rf"(?<![{PERSIAN_WORD_CHARS}]){re.escape(w)}(?![{PERSIAN_WORD_CHARS}])")
+
+
 NORMALIZED_KEYWORDS = [normalize_persian(k) for k in KEYWORDS]
+WORD_KEYWORD_PATTERNS = [compile_word_pattern(k) for k in KEYWORDS_WORD_BOUNDARY]
 NORMALIZED_SECONDARY_KEYWORDS = [normalize_persian(k) for k in SECONDARY_KEYWORDS]
+WORD_SECONDARY_PATTERNS = [compile_word_pattern(k) for k in SECONDARY_KEYWORDS_WORD_BOUNDARY]
 
 
 def matches_keywords(text):
     norm = normalize_persian(text)
-    return any(kw in norm for kw in NORMALIZED_KEYWORDS)
+    return any(kw in norm for kw in NORMALIZED_KEYWORDS) or any(
+        p.search(norm) for p in WORD_KEYWORD_PATTERNS
+    )
 
 
 def matches_secondary_keywords(text):
     norm = normalize_persian(text)
-    return any(kw in norm for kw in NORMALIZED_SECONDARY_KEYWORDS)
+    return any(kw in norm for kw in NORMALIZED_SECONDARY_KEYWORDS) or any(
+        p.search(norm) for p in WORD_SECONDARY_PATTERNS
+    )
 
 
 def clean_html(raw_html):
@@ -165,8 +246,8 @@ def load_seen_urls():
             with open(SEEN_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
                 if isinstance(data, list):
-                    # Պահպանում ենք ժամանակագրական հերթականությունը՝ առանց կրկնությունների
-                    ordered = list(dict.fromkeys(str(x).strip() for x in data if x))
+                    # Պահպանում ենք ժամանակագրական հերթականությունը՝ նորմալացված առանց կրկնությունների
+                    ordered = list(dict.fromkeys(normalize_url(str(x)) for x in data if x))
                     return ordered, set(ordered)
         except Exception as e:
             print(f"Warning: could not read {SEEN_FILE}: {type(e).__name__}")
@@ -174,9 +255,10 @@ def load_seen_urls():
 
 
 def add_seen(url, seen_list, seen_set):
-    if url and url not in seen_set:
-        seen_set.add(url)
-        seen_list.append(url)
+    norm = normalize_url(url)
+    if norm and norm not in seen_set:
+        seen_set.add(norm)
+        seen_list.append(norm)
 
 
 def save_seen_urls(seen_list):
@@ -188,7 +270,7 @@ def save_seen_urls(seen_list):
 def fetch_article_text(url, fallback_text=""):
     fallback_trimmed = fallback_text[:MAX_FALLBACK_CHARS]
     try:
-        resp = requests.get(url, headers=HEADERS, timeout=15)
+        resp = requests.get(url, headers=HEADERS, timeout=REQUEST_TIMEOUT)
         if resp.status_code != 200:
             return fallback_trimmed
         soup = BeautifulSoup(resp.content, "html.parser")
@@ -219,16 +301,22 @@ def fetch_rss_matches(hours=LOOKBACK_HOURS, seen_set=None):
     skipped_urls = []
     batch_urls = set()
     secondary_fetches = 0
+    secondary_deferred = 0
 
     for source, url in RSS_FEEDS.items():
+        feed_checked = 0
+        feed_matched = 0
+        feed_secondary = 0
         try:
-            resp = requests.get(url, headers=HEADERS, timeout=15)
+            resp = requests.get(url, headers=HEADERS, timeout=REQUEST_TIMEOUT)
             if resp.status_code != 200:
                 print(f"RSS HTTP {resp.status_code}: {source}")
                 continue
             feed = feedparser.parse(resp.content)
-            for entry in feed.entries[:25]:
-                link = (entry.get("link") or "").strip()
+            total_entries = len(feed.entries)
+            for entry in feed.entries:
+                raw_link = (entry.get("link") or "").strip()
+                link = normalize_url(raw_link)
                 if not link or link in seen_set or link in batch_urls:
                     continue
 
@@ -242,6 +330,7 @@ def fetch_rss_matches(hours=LOOKBACK_HOURS, seen_set=None):
                 if published and published < cutoff:
                     continue
 
+                feed_checked += 1
                 title = clean_html(entry.get("title", ""))
                 summary = clean_html(entry.get("summary", "") or entry.get("description", ""))
                 content_val = ""
@@ -252,6 +341,7 @@ def fetch_rss_matches(hours=LOOKBACK_HOURS, seen_set=None):
 
                 if matches_keywords(combined):
                     batch_urls.add(link)
+                    feed_matched += 1
                     matched.append({
                         "type": "rss",
                         "source": source,
@@ -261,15 +351,21 @@ def fetch_rss_matches(hours=LOOKBACK_HOURS, seen_set=None):
                         "url": link,
                     })
                 elif ENABLE_SECONDARY_FILTER and matches_secondary_keywords(combined):
-                    if secondary_fetches >= MAX_SECONDARY_FETCHES:
+                    if (
+                        secondary_fetches >= MAX_SECONDARY_FETCHES
+                        or feed_secondary >= MAX_SECONDARY_PER_FEED
+                    ):
+                        secondary_deferred += 1
                         # Հաջորդ գործարկմանը կստուգվի՝ առանց բաց թողնելու
                         continue
                     secondary_fetches += 1
+                    feed_secondary += 1
                     full_text = fetch_article_text(
-                        link, fallback_text=combined[:MAX_FALLBACK_CHARS]
+                        raw_link, fallback_text=combined[:MAX_FALLBACK_CHARS]
                     )
                     batch_urls.add(link)
                     if matches_keywords(full_text):
+                        feed_matched += 1
                         matched.append({
                             "type": "rss",
                             "source": source,
@@ -283,9 +379,18 @@ def fetch_rss_matches(hours=LOOKBACK_HOURS, seen_set=None):
                 else:
                     batch_urls.add(link)
                     skipped_urls.append(link)
+
+            print(
+                f"RSS OK {source}: entries={total_entries}, "
+                f"fresh_unchecked={feed_checked}, sec={feed_secondary}, matched={feed_matched}"
+            )
         except Exception as e:
             print(f"Error fetching RSS {source}: {type(e).__name__}: {e}")
 
+    print(
+        f"RSS summary: matched={len(matched)}, secondary_used={secondary_fetches}/{MAX_SECONDARY_FETCHES}, "
+        f"secondary_deferred={secondary_deferred}"
+    )
     return matched, skipped_urls
 
 
@@ -304,18 +409,18 @@ def fetch_telegram_matches(hours=LOOKBACK_HOURS, seen_set=None):
             continue
         url = f"https://t.me/s/{channel}"
         try:
-            resp = requests.get(url, headers=HEADERS, timeout=15)
+            resp = requests.get(url, headers=HEADERS, timeout=REQUEST_TIMEOUT)
             if resp.status_code != 200:
                 print(f"TG HTTP {resp.status_code}: @{channel}")
                 continue
             soup = BeautifulSoup(resp.text, "html.parser")
-            messages = soup.select(".tgme_widget_message_wrap")[-20:]
+            messages = soup.select(".tgme_widget_message_wrap")
 
             for msg in messages:
                 link_el = msg.select_one("a.tgme_widget_message_date")
                 if not link_el or not link_el.has_attr("href"):
                     continue
-                link = link_el["href"].strip()
+                link = normalize_url(link_el["href"])
                 if not link or link in seen_set or link in batch_urls:
                     continue
 
@@ -353,6 +458,7 @@ def fetch_telegram_matches(hours=LOOKBACK_HOURS, seen_set=None):
         except Exception as e:
             print(f"Error fetching TG @{channel}: {type(e).__name__}: {e}")
 
+    print(f"TG summary: matched={len(matched)}")
     return matched, skipped_urls
 
 
