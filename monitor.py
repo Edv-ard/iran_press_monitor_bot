@@ -1106,6 +1106,7 @@ def send_telegram(text):
 if __name__ == "__main__":
     started = time.time()
     seen_list, seen_set = load_seen_urls()
+    recent_list = load_recent_sent()
 
     rss_matches, rss_skipped = fetch_rss_and_html_matches(hours=LOOKBACK_HOURS, seen_set=seen_set)
     tg_matches, tg_skipped = fetch_telegram_matches(hours=LOOKBACK_HOURS, seen_set=seen_set)
@@ -1134,6 +1135,7 @@ if __name__ == "__main__":
     client = genai.Client(api_key=GEMINI_API_KEY)
 
     sent_count = 0
+    dup_count = 0
     for item in unique_matches[:MAX_ARTICLES_PER_RUN]:
         if item["type"] == "rss":
             full_text = item.get("prefetched_text") or fetch_article_text(
@@ -1142,21 +1144,56 @@ if __name__ == "__main__":
         else:
             full_text = item["fallback_text"]
 
-        formatted = format_news_with_gemini(
+        raw_response = format_news_with_gemini(
             client,
             CANDIDATE_MODELS,
             item["source"],
             item["title"],
             full_text,
+            recent_items=recent_list,
         )
 
-        if formatted:
-            final_msg = f"{formatted}\n{item['url']}"
-            if send_telegram(final_msg):
+        parsed = parse_gemini_result(raw_response, recent_list)
+        if not parsed:
+            continue
+
+        if parsed["status"] == "duplicate":
+            dup_count += 1
+            ref = parsed["ref_item"]
+            ref_source = ref.get("source", "նախկին աղբյուր")
+            label = parsed["reason"] or ref.get("digest", "")[:90]
+            print(f"DUPLICATE: {item['source']} == {ref_source} | {item['url']}")
+
+            if SEND_DUPLICATE_NOTICE:
+                notice = f"Վերատպում ({label}՝ նույնը՝ {ref_source})․ {item['source']}\n{item['url']}"
+                if send_telegram(notice):
+                    add_seen(item["seen_key"], seen_list, seen_set)
+                    save_seen_urls(seen_list)
+                    time.sleep(1)
+            else:
                 add_seen(item["seen_key"], seen_list, seen_set)
                 save_seen_urls(seen_list)
-                sent_count += 1
+            continue
+
+        final_msg = f"{parsed['text']}\n{item['url']}"
+        if send_telegram(final_msg):
+            add_seen(item["seen_key"], seen_list, seen_set)
+            save_seen_urls(seen_list)
+            recent_list.append({
+                "ts": round(time.time(), 1),
+                "date": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+                "source": item["source"],
+                "title": item["title"],
+                "digest": parsed["digest"],
+                "url": item["url"],
+            })
+            save_recent_sent(recent_list)
+            sent_count += 1
             time.sleep(1)
 
     save_seen_urls(seen_list)
-    print(f"Ավարտվեց՝ ուղարկվեց {sent_count}/{min(len(unique_matches), MAX_ARTICLES_PER_RUN)} նյութ ({time.time() - started:.1f} վրկ)։")
+    save_recent_sent(recent_list)
+    print(
+        f"Ավարտվեց՝ ուղարկվեց {sent_count}, կրկնություն={dup_count}, "
+        f"ընդամենը {time.time() - started:.1f} վրկ։"
+    )
