@@ -40,6 +40,10 @@ LOOKBACK_HOURS = 12.0
 MAX_ARTICLES_PER_RUN = 10
 MAX_ARTICLE_CHARS = 25000
 MAX_FALLBACK_CHARS = 12000
+RECENT_SENT_FILE = "georgia_recent_sent.json"
+RECENT_SENT_HOURS = 48.0       # Վերջին 48 ժամում ուղարկված նյութերի հետ համեմատել
+MAX_RECENT_SENT = 40           # Առավելագույնը վերջին 40 նյութը
+SEND_DUPLICATE_NOTICE = True   # True = մեկ տողանոց «Վերատպում․..» նշում, False = լուռ բաց թողնել
 MAX_LINKS_PER_HTML_SITE = 60
 REQUEST_TIMEOUT = (5, 8)  # 5 վրկ միացում, 8 վրկ ընթերցում
 MAX_WORKERS = 6           # Զուգահեռ սկանավորում՝ արագ ու անվտանգ
@@ -194,6 +198,17 @@ SKIP_PATH_PARTS = (
     ".zip",
 )
 
+GEORGIAN_TO_ARMENIAN = {
+    "ა": "ա", "ბ": "բ", "გ": "գ", "დ": "դ", "ე": "ե",
+    "ვ": "վ", "ზ": "զ", "თ": "թ", "ი": "ի", "კ": "կ",
+    "ლ": "լ", "მ": "մ", "ნ": "ն", "ო": "ո", "პ": "պ",
+    "ჟ": "ժ", "რ": "ր", "ს": "ս", "ტ": "տ", "უ": "ու",
+    "ფ": "փ", "ქ": "ք", "ღ": "ղ", "ყ": "ղ", "შ": "շ",
+    "ჩ": "չ", "ც": "ց", "ძ": "ձ", "წ": "ծ", "ჭ": "ճ",
+    "ხ": "խ", "ჯ": "ջ", "ჰ": "հ",
+}
+GEORGIAN_LEAK_RE = re.compile(r"[\u10A0-\u10FF\u1C90-\u1CBF]+")
+
 _thread_local = threading.local()
 
 
@@ -231,6 +246,34 @@ def normalize_georgian(text):
         return ""
     text = text.replace("\u00a0", " ").replace("\u200c", " ")
     return " ".join(text.split()).lower()
+
+
+def clean_georgian_leaks(text):
+    if not text:
+        return ""
+    # Մաքրում է անտեսանելի zero-width սիմվոլները (օր.՝ \u200b)
+    text = re.sub(r"[\u200b\u200c\u200d\ufeff]", "", text)
+
+    def repl(match):
+        chunk = match.group(0)
+        start = match.start()
+        at_word_start = start == 0 or not ("\u0531" <= text[start - 1] <= "\u0587")
+        is_upper = 0x1C90 <= ord(chunk[0]) <= 0x1CBF
+        out = []
+        for idx, ch in enumerate(chunk.lower()):
+            if idx == 0 and at_word_start and ch == "ო":
+                arm = "օ"
+            elif idx == 0 and at_word_start and ch == "ე":
+                arm = "է"
+            else:
+                arm = GEORGIAN_TO_ARMENIAN.get(ch, "")
+            out.append(arm)
+        converted = "".join(out)
+        if is_upper and converted:
+            converted = converted[0].upper() + converted[1:]
+        return converted
+
+    return GEORGIAN_LEAK_RE.sub(repl, text)
 
 
 def normalize_url(url):
@@ -336,6 +379,75 @@ def save_seen_urls(seen_list):
     trimmed = seen_list[-MAX_SEEN_ITEMS:]
     with open(SEEN_FILE, "w", encoding="utf-8") as f:
         json.dump(trimmed, f, ensure_ascii=False, indent=2)
+
+
+def load_recent_sent():
+    if os.path.exists(RECENT_SENT_FILE):
+        try:
+            with open(RECENT_SENT_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, list):
+                    cutoff_ts = time.time() - RECENT_SENT_HOURS * 3600
+                    fresh = [
+                        item for item in data
+                        if isinstance(item, dict)
+                        and item.get("digest")
+                        and float(item.get("ts", 0)) >= cutoff_ts
+                    ]
+                    return fresh[-MAX_RECENT_SENT:]
+        except Exception as e:
+            print(f"Warning: could not read {RECENT_SENT_FILE}: {type(e).__name__}")
+    return []
+
+
+def save_recent_sent(recent_list):
+    cutoff_ts = time.time() - RECENT_SENT_HOURS * 3600
+    trimmed = [
+        item for item in recent_list
+        if isinstance(item, dict) and float(item.get("ts", 0)) >= cutoff_ts
+    ][-MAX_RECENT_SENT:]
+    with open(RECENT_SENT_FILE, "w", encoding="utf-8") as f:
+        json.dump(trimmed, f, ensure_ascii=False, indent=2)
+
+
+def parse_gemini_result(raw_text, recent_items):
+    text = (raw_text or "").strip()
+    if not text:
+        return None
+
+    first_line, _, rest = text.partition("\n")
+    first_clean = first_line.strip().strip("*#` ")
+
+    if first_clean.upper().strip(".! ") == "SKIP" and len(rest.strip()) < 100:
+        return {"status": "skip"}
+
+    if first_clean.upper().startswith("DUPLICATE"):
+        if len(rest.strip()) < 200:
+            if not recent_items:
+                return None
+            after_colon = first_clean.split(":", 1)[1].strip() if ":" in first_clean else first_clean
+            m = re.search(r"\b(\d+)\b", after_colon)
+            ref_item = None
+            if m:
+                idx = int(m.group(1))
+                if 1 <= idx <= len(recent_items):
+                    ref_item = recent_items[idx - 1]
+            if ref_item is None:
+                return None
+            reason = after_colon.split("|", 1)[1].strip() if "|" in after_colon else ""
+            return {"status": "duplicate", "ref_item": ref_item, "reason": reason}
+
+    if first_clean.upper().startswith("DIGEST:"):
+        digest = first_clean.split(":", 1)[1].strip()
+        body = rest.strip()
+        if not body:
+            return None
+        if not digest:
+            digest = " ".join(body.split())[:220]
+        return {"status": "new", "text": body, "digest": digest[:300]}
+
+    fallback_digest = " ".join(text.split())[:220]
+    return {"status": "new", "text": text, "digest": fallback_digest}
 
 
 def fetch_article_text(url, fallback_text=""):
@@ -780,14 +892,34 @@ def fetch_telegram_matches(hours=LOOKBACK_HOURS, seen_set=None):
     return matched, list(dict.fromkeys(skipped))
 
 
-def format_news_with_gemini(client, candidate_models, source, title, article_text):
+def format_news_with_gemini(client, candidate_models, source, title, article_text, recent_items=None):
+    recent_items = recent_items or []
+    recent_block = ""
+    if recent_items:
+        lines = [
+            f"{i}. [{item.get('source', '')}] {item.get('digest', '')}"
+            for i, item in enumerate(recent_items, 1)
+        ]
+        recent_block = f"""
+Վերջին 48 ժամում արդեն ուղարկված նյութերի ցանկ․
+{chr(10).join(lines)}
+
+Կրկնության ստուգում (շատ խիստ կանոն).
+- Սկզբում ստուգիր՝ արդյոք ներկայացվող նյութը պարզապես վերատպում կամ վերաշարադրանք է վերևի ցանկի նյութերից մեկի (նույն խոսնակը/աղբյուրը, նույն հայտարարությունը կամ իրադարձությունը և նույն բովանդակությունը)։
+- Եթե կա թեկուզ մեկ նոր փաստ, նոր մեջբերում, նոր թիվ, նոր ժամկետ, լրացուցիչ արձագանք կամ այլ պաշտոնյայի մեկնաբանություն, ապա սա կրկնություն ՉԷ․ մշակիր սովորականի պես։
+- ՄԻԱՅՆ այն դեպքում, երբ ոչ մի էական նոր փաստ չկա և նյութը նույնական է ցանկի որևէ կետի հետ, պատասխանիր ՄԻԱՅՆ մեկ տողով՝
+DUPLICATE: <համարը> | <2-5 բառով նյութի էությունը հայերեն>
+(օրինակ՝ DUPLICATE: 1 | Թուրքիա-Հայաստան երկաթուղային բեռնափոխադրումներ)
+"""
+
     prompt = f"""
 Ներկայացրու ստորև տրված վրացական լրատվական կամ վերլուծական նյութը մաքուր, բնական հայերեն լրատվական ոճով։ Խուսափիր տառացի թարգմանությունից՝ օգտագործիր բնական դարձվածքներ և շարահյուսություն՝ միաժամանակ անփոփոխ պահելով բնագրի փաստական ճշգրտությունն ու բովանդակությունը։ Պաշտոնական կարճ լուրերի դեպքում ճշգրիտ թարգմանիր և սեղմ շարադրիր բոլոր կարևոր մասերը, իսկ ծավալուն հոդվածների ու հարցազրույցների դեպքում հստակ փոխանցիր կարևոր հատվածները։
 
 Զտման կանոն (SKIP).
 - Եթե նյութը զուտ սպորտային է (ֆուտբոլ, ըմբշամարտ, շախմատ, մրցաշարեր), շոու-բիզնեսի/ժամանցի մասին է, կենցաղային/քրեական պատահար է՝ առանց միջպետական կամ սահմանային նշանակության, կամ Հայաստանը/Երևանը/հայերին հիշատակում է միայն պատահական կամ երկրորդական համատեքստում (առանց քաղաքական, դիվանագիտական, տնտեսական, տրանզիտային, էներգետիկ, սահմանային կամ անվտանգային կապի), ապա պատասխանիր ՄԻԱՅՆ մեկ բառով՝ SKIP (առանց այլ տեքստի կամ բացատրության)։
-
+{recent_block}
 Կանոններ.
+- Ամբողջ տեքստը, այդ թվում՝ բոլոր անձնանունները, տեղանունները, գերատեսչությունների ու լրատվամիջոցների անվանումները (օրինակ՝ «TV Պիրվելի», «Ճորոխ», «Լոճինի») գրիր ԲԱՑԱՌԱՊԵՍ հայատառ․ չօգտագործես ոչ մի վրացերեն տառ (ոչ ամբողջական բառ, ոչ էլ առանձին տառ հայերեն բառի ներսում), և հետևիր, որ բառերի արանքում բացատները չկորչեն։ Լատինատառ թող միայն միջազգային հապավումներն ու օտարալեզու ընկերությունների անունները (օր.՝ AfD, TV, TRIPP)։
 - Առանց քո սեփական վերլուծությունների, գնահատականների, «կարևորության մակարդակի», էմոջիների, markdown նշանների (** կամ ##) և ավելորդ ներածությունների։
 - Ուղիղ շարադրիր փաստերը՝ պահպանելով պաշտոնյաների անունները, պաշտոնները և առանցքային ուղիղ մեջբերումները («...»,- նշել է նա։)։
 - Հանիր երկրորդական դատողությունները, կրկնություններն ու դատարկ հուզական-քարոզչական պիտակները։ Անփոփոխ պահպանիր բոլոր բովանդակային պնդումները, առանցքային թվերը, տոկոսները, ժամկետները, ենթակառուցվածքների անունները (ճանապարհներ, երկաթուղի, նավահանգիստներ, կամուրջներ, անցակետեր, խողովակաշարեր), համաձայնագրերը, պաշտոնյաներին ուղղված կոչերն ու վերջնական եզրակացությունը։
@@ -800,6 +932,11 @@ def format_news_with_gemini(client, candidate_models, source, title, article_tex
 - Եթե սա հարցազրույց է, փորձագիտական զրույց կամ պաշտոնյայի ծավալուն ելույթ՝ գրիր կապակցված պարբերություններով (առանց կետերի)՝ առանձնացնելով հիմնական դիրքորոշումները, զգուշացումները, քննադատությունն ու առաջարկները։
 - Եթե սա թեզիսային վերլուծական կամ հեղինակային հոդված է՝ առաջին նախադասությամբ նշիր լրատվամիջոցը, հեղինակին (եթե կա) և թեման, ապա գծիկներով (-) հստակ փոխանցիր կարևորագույն փաստարկներն ու եզրակացությունները (ամեն կետի սկզբում մի՛ կրկնիր «Հեղինակը նշում է» ձևակերպումը)։
 - Եթե հոդվածն ունի խառը կառուցվածք՝ հիմնական թեզերը տուր գծիկներով (-), իսկ կարևոր մեջբերումները, ամփոփ պատճառաբանություններն ու առաջարկները՝ առանձին կարճ պարբերություններով։
+
+Պատասխանի առաջին տողը (եթե ոչ SKIP է, ոչ էլ DUPLICATE).
+- Նյութի հիմնական տեքստից առաջ ամենաառաջին տողով գրիր մեկ կարճ նախադասություն հետևյալ ձևաչափով․
+DIGEST: <խոսնակը կամ լրատվամիջոցը, գլխավոր փաստն ու առանցքային թիվը/թեման>
+- Ապա թող մեկ դատարկ տող և նոր շարադրիր հայերեն նյութը։
 
 Աղբյուր՝ {source}
 Վերնագիր՝ {title}
@@ -815,7 +952,7 @@ def format_news_with_gemini(client, candidate_models, source, title, article_tex
             )
             if response and response.text:
                 print(f"Success with model: {model_name}")
-                return response.text.strip()
+                return clean_georgian_leaks(response.text.strip())
         except Exception as e:
             err_str = str(e)
             print(f"Model {model_name} failed: {err_str[:250]}")
@@ -863,6 +1000,7 @@ def send_telegram(text):
 if __name__ == "__main__":
     started = time.time()
     seen_list, seen_set = load_seen_urls()
+    recent_list = load_recent_sent()
 
     web_matches, web_skipped = fetch_web_matches(hours=LOOKBACK_HOURS, seen_set=seen_set)
     tg_matches, tg_skipped = fetch_telegram_matches(hours=LOOKBACK_HOURS, seen_set=seen_set)
@@ -896,6 +1034,7 @@ if __name__ == "__main__":
 
     sent_count = 0
     skipped_by_ai = 0
+    dup_count = 0
     for item in all_matches[:MAX_ARTICLES_PER_RUN]:
         full_text = item.get("prefetched_text")
         if not full_text:
@@ -906,30 +1045,63 @@ if __name__ == "__main__":
             else:
                 full_text = item["fallback_text"]
 
-        formatted = format_news_with_gemini(
+        raw_response = format_news_with_gemini(
             client,
             CANDIDATE_MODELS,
             item["source"],
             item["title"],
             full_text,
+            recent_items=recent_list,
         )
 
-        if formatted:
-            if formatted.strip().upper().strip(".! ") == "SKIP":
-                print(f"AI SKIP: {item['source']} | {item['url']}")
+        parsed = parse_gemini_result(raw_response, recent_list)
+        if not parsed:
+            continue
+
+        if parsed["status"] == "skip":
+            print(f"AI SKIP: {item['source']} | {item['url']}")
+            add_seen(item["seen_key"], seen_list, seen_set)
+            save_seen_urls(seen_list)
+            skipped_by_ai += 1
+            continue
+
+        if parsed["status"] == "duplicate":
+            dup_count += 1
+            ref = parsed["ref_item"]
+            ref_source = ref.get("source", "նախկին աղբյուր")
+            label = parsed["reason"] or ref.get("digest", "")[:90]
+            print(f"DUPLICATE: {item['source']} == {ref_source} | {item['url']}")
+
+            if SEND_DUPLICATE_NOTICE:
+                notice = f"Վերատպում ({label}՝ նույնը՝ {ref_source})․ {item['source']}\n{item['url']}"
+                if send_telegram(notice):
+                    add_seen(item["seen_key"], seen_list, seen_set)
+                    save_seen_urls(seen_list)
+                    time.sleep(1)
+            else:
                 add_seen(item["seen_key"], seen_list, seen_set)
                 save_seen_urls(seen_list)
-                skipped_by_ai += 1
-                continue
-            final_msg = f"{formatted}\n{item['url']}"
-            if send_telegram(final_msg):
-                add_seen(item["seen_key"], seen_list, seen_set)
-                save_seen_urls(seen_list)
-                sent_count += 1
+            continue
+
+        final_msg = f"{parsed['text']}\n{item['url']}"
+        if send_telegram(final_msg):
+            add_seen(item["seen_key"], seen_list, seen_set)
+            save_seen_urls(seen_list)
+            recent_list.append({
+                "ts": round(time.time(), 1),
+                "date": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+                "source": item["source"],
+                "title": item["title"],
+                "digest": parsed["digest"],
+                "url": item["url"],
+            })
+            save_recent_sent(recent_list)
+            sent_count += 1
             time.sleep(1)
 
     save_seen_urls(seen_list)
+    save_recent_sent(recent_list)
     print(
-        f"Ավարտվեց՝ ուղարկվեց {sent_count}, AI SKIP={skipped_by_ai}, "
+        f"Ավարտվեց՝ ուղարկվեց {sent_count}, AI SKIP={skipped_by_ai}, կրկնություն={dup_count}, "
         f"ընդամենը {time.time() - started:.1f} վրկ։"
     )
