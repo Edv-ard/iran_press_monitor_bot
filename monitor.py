@@ -32,13 +32,13 @@ MAX_ARTICLE_CHARS = 25000
 MAX_FALLBACK_CHARS = 12000
 
 REQUEST_TIMEOUT = (6, 10)  # (connect timeout, read timeout)
-MAX_WORKERS = 10           # Զուգահեռ հարցումների քանակ՝ բոլոր աղբյուրներն արագ սկանավորելու համար
+MAX_WORKERS = 6            # Բալանսավորված զուգահեռություն՝ արագ աշխատանք առանց կայքերի WAF-ը գրգռելու
 
 # Երկրորդ փուլի ստուգում (եթե վերնագրում/լիդում հիմնական բառերը չկան, բայց կան SECONDARY_KEYWORDS՝
 # բացում է հոդվածն ու ներսում փնտրում KEYWORDS-ը)։ Անջատելու համար դարձրու False։
 ENABLE_SECONDARY_FILTER = True
-MAX_SECONDARY_FETCHES = 60     # Ընդհանուր սահմանաչափ՝ round-robin բաշխմամբ բոլոր աղբյուրների միջև
-MAX_SECONDARY_PER_OUTLET = 6   # Ամեն լրատվականից առավելագույնը քանի 2-րդ փուլի հոդված ստուգվի
+MAX_SECONDARY_FETCHES = 40     # Ընդհանուր սահմանաչափ՝ round-robin բաշխմամբ բոլոր աղբյուրների միջև
+MAX_SECONDARY_PER_OUTLET = 5   # Ամեն լրատվականից առավելագույնը քանի 2-րդ փուլի հոդված ստուգվի
 
 HEADERS = {
     "User-Agent": (
@@ -108,329 +108,135 @@ SECONDARY_KEYWORDS = [
     "ترانزیت",
     "گذرگاه",
 ]
+
+# 2-րդ փուլի բառասահմանային բառեր (որ «ارس»-ը չբռնի فارس, فارسی, ارسال, مدارس, پارس բառերը)
+SECONDARY_KEYWORDS_WORD_BOUNDARY = [
+    "ارس",
 ]
 
-# Բոլոր 26 իրանական լրատվականների RSS հոսքերը։
-# Եթե արժեքը ցուցակ է (list), առաջին հղումը ձախողվելու դեպքում ավտոմատ փորձում է հաջորդները։
+# Բոլոր 26 իրանական լրատվականների օպտիմալացված RSS ցանկը (42 հոսք՝ առանց ավելորդ կրկնությունների)։
+# Եթե արժեքը ցուցակ է (list), առաջին հղումը ձախողվելու դեպքում ավտոմատ փորձում է հաջորդը։
 RSS_FEEDS = {
-    # 1. Mehr News — մասնագիտացված + ընդհանուր (mehrnews.com/rsslist)
+    # 1. Mehr News — 3 թեմատիկ + ընդհանուր
     "Mehr (ایران در جهان)": "https://www.mehrnews.com/rss/tp/72",
     "Mehr (اوراسیا)": "https://www.mehrnews.com/rss/tp/528",
-    "Mehr (آسیای غربی)": "https://www.mehrnews.com/rss/tp/522",
-    "Mehr (سیاست خارجی)": "https://www.mehrnews.com/rss/tp/40",
     "Mehr (بین الملل)": "https://www.mehrnews.com/rss/tp/8",
     "Mehr": "https://www.mehrnews.com/rss",
 
-    # 2. IRNA — մասնագիտացված + ընդհանուր (irna.ir/rss-help)
+    # 2. IRNA — 3 թեմատիկ + ընդհանուր
     "IRNA (سیاست خارجی)": "https://www.irna.ir/rss/tp/1003421",
     "IRNA (آسیای میانه)": "https://www.irna.ir/rss/tp/1001748",
-    "IRNA (آسیای غربی)": "https://www.irna.ir/rss/tp/4",
     "IRNA (جهان)": "https://www.irna.ir/rss/tp/1",
     "IRNA": "https://www.irna.ir/rss",
 
-    # 3. ISNA — մասնագիտացված + ընդհանուր (isna.ir/rss-help)
-    "ISNA (ایران در جهان)": "https://www.isna.ir/rss/tp/521",
+    # 3. ISNA — 3 թեմատիկ + ընդհանուր
+    "ISNA (جهان)": "https://www.isna.ir/rss/tp/17",
     "ISNA (سیاست خارجی)": "https://www.isna.ir/rss/tp/161",
     "ISNA (گزارش و تحلیل)": "https://www.isna.ir/rss/tp/149",
-    "ISNA (غرب آسیا و آفریقا)": "https://www.isna.ir/rss/tp/140",
-    "ISNA (آسیا و اقیانوسیه)": "https://www.isna.ir/rss/tp/522",
-    "ISNA (جهان)": "https://www.isna.ir/rss/tp/17",
-    "ISNA (دفاعی - امنیتی)": "https://www.isna.ir/rss/tp/407",
-    "ISNA (سیاسی)": "https://www.isna.ir/rss/tp/14",
-    "ISNA (انرژی)": "https://www.isna.ir/rss/tp/77",
     "ISNA": "https://www.isna.ir/rss",
 
-    # 4. Tasnim — բոլորը .ir դոմենով (սքրինշոթով և բրաուզերով հաստատված)
+    # 4. Tasnim — 3 թեմատիկ + ընդհանուր (բոլորը .ir)
     "Tasnim (ترکیه و اوراسیا)": "https://www.tasnimnews.ir/fa/rss/feed/0/7/1414/rss",
     "Tasnim (دیپلماسی ایران)": "https://www.tasnimnews.ir/fa/rss/feed/0/7/95/rss",
     "Tasnim (بین الملل)": "https://www.tasnimnews.ir/fa/rss/feed/0/7/8/rss",
-    "Tasnim (آسیای غربی)": "https://www.tasnimnews.ir/fa/rss/feed/0/7/90/rss",
-    "Tasnim (آسیا-اقیانوسیه)": "https://www.tasnimnews.ir/fa/rss/feed/0/7/87/rss",
-    "Tasnim (اقتصاد جهان)": "https://www.tasnimnews.ir/fa/rss/feed/0/7/85/rss",
-    "Tasnim (تولیدات دفاتر خارجی)": "https://www.tasnimnews.ir/fa/rss/feed/0/7/1465/rss",
-    "Tasnim (نظامی - دفاعی - امنیتی)": "https://www.tasnimnews.ir/fa/rss/feed/0/7/11/rss",
-    "Tasnim (گزارش و تحلیل سیاسی)": "https://www.tasnimnews.ir/fa/rss/feed/0/7/1411/rss",
-    "Tasnim (نفت و انرژی)": "https://www.tasnimnews.ir/fa/rss/feed/0/7/80/rss",
-    "Tasnim (سیاسی)": "https://www.tasnimnews.ir/fa/rss/feeds/1/0/0/0",
-    "Tasnim (اقتصادی)": "https://www.tasnimnews.ir/fa/rss/feeds/7/0/0/0",
     "Tasnim": "https://www.tasnimnews.ir/fa/rss/feed/0/8/0/rss",
 
-    # 5. Khabar Online — մասնագիտացված + ընդհանուր (khabaronline.ir/rss-help)
+    # 5. Կովկասյան/Եվրասիական կամ արտաքին քաղաքական առանձին հոսք ունեցող կայքեր
     "Khabar Online (آسیای میانه و قفقاز)": "https://www.khabaronline.ir/rss/tp/61",
-    "Khabar Online (دیپلماسی)": "https://www.khabaronline.ir/rss/tp/62",
-    "Khabar Online (بین‌الملل)": "https://www.khabaronline.ir/rss/tp/5",
     "Khabar Online": "https://www.khabaronline.ir/rss",
 
-    # 6. Fars News
-    "Fars News": [
-        "https://farsnews.ir/rss",
-        "https://www.farsnews.ir/rss",
-    ],
+    "Hamshahri Online (روسیه و قفقاز)": "https://www.hamshahrionline.ir/rss/tp/59",
+    "Hamshahri Online": "https://www.hamshahrionline.ir/rss",
 
-    # 7. ILNA
-    "ILNA": [
-        "https://www.ilna.ir/rss",
-        "https://www.ilna.ir/fa/rss",
-    ],
-
-    # 8. IRIB News — պաշտոնական RSS էջի հիմնական դոմենը irib-news.ir է (fallback՝ iribnews.ir)
-    "IRIB News (بین الملل)": [
-        "https://www.irib-news.ir/fa/rss/41",
-        "https://www.iribnews.ir/fa/rss/41",
-    ],
-    "IRIB News (سیاسی)": [
-        "https://www.irib-news.ir/fa/rss/5",
-        "https://www.iribnews.ir/fa/rss/5",
-    ],
-    "IRIB News (اقتصادی)": [
-        "https://www.irib-news.ir/fa/rss/6",
-        "https://www.iribnews.ir/fa/rss/6",
-    ],
-    "IRIB News": [
-        "https://www.irib-news.ir/fa/rss/allnews",
-        "https://www.iribnews.ir/fa/rss/allnews",
-    ],
-
-    # 9. YJC — մասնագիտացված + ընդհանուր (yjc.ir/fa/rss)
     "YJC (اوراسیا)": "https://yjc.ir/fa/rss/9/250",
-    "YJC (سیاست خارجی)": "https://yjc.ir/fa/rss/3/29",
-    "YJC (بین‌الملل)": "https://yjc.ir/fa/rss/9",
-    "YJC (دفاعی امنیتی)": "https://yjc.ir/fa/rss/3/28",
-    "YJC (اقتصاد بین الملل)": "https://yjc.ir/fa/rss/9/101",
-    "YJC (اقتصاد و انرژی)": "https://yjc.ir/fa/rss/6/43",
     "YJC": [
         "https://yjc.ir/fa/rss/allnews",
         "https://www.yjc.ir/fa/rss/allnews",
     ],
 
-    # 10. SNN — մասնագիտացված + ընդհանուր (snn.ir/fa/rss)
-    "SNN (بین‌الملل)": "https://snn.ir/fa/rss/8",
-    "SNN (سیاسی)": "https://snn.ir/fa/rss/6",
-    "SNN (اقتصادی)": "https://snn.ir/fa/rss/7",
-    "SNN": "https://snn.ir/fa/rss/allnews",
+    "Asriran (سیاست خارجی)": "https://www.asriran.com/fa/rss/1/2",
+    "Asriran": "https://www.asriran.com/fa/rss/allnews",
 
-    # 11. Nour News — ճշտված հասցեն nournews.ir/feeds/ է (fallback՝ /fa/rss)
+    # 6. Այլ պաշտոնական, վերլուծական և տնտեսական լրատվամիջոցներ (ընդհանուր հոսք + պահեստային URL)
+    "Fars News": [
+        "https://farsnews.ir/rss",
+        "https://www.farsnews.ir/rss",
+    ],
+    "ILNA": [
+        "https://www.ilna.ir/rss",
+        "https://www.ilna.ir/fa/rss",
+    ],
+    "IRIB News": [
+        "https://www.irib-news.ir/fa/rss/allnews",
+        "https://www.iribnews.ir/fa/rss/allnews",
+    ],
+    "SNN": "https://snn.ir/fa/rss/allnews",
     "Nour News": [
         "https://nournews.ir/feeds/",
-        "https://www.nournews.ir/feeds/",
         "https://nournews.ir/fa/rss",
     ],
-
-    # 12. Tabnak
     "Tabnak": [
         "https://www.tabnak.ir/fa/rss/allnews",
         "https://tabnak.ir/fa/rss/allnews",
     ],
-
-    # 13. Asriran — մասնագիտացված + ընդհանուր (asriran.com/fa/rss)
-    "Asriran (سیاست خارجی)": "https://www.asriran.com/fa/rss/1/2",
-    "Asriran (بین الملل)": "https://www.asriran.com/fa/rss/1/3",
-    "Asriran (سیاسی)": "https://www.asriran.com/fa/rss/1/1",
-    "Asriran (اقتصادی)": "https://www.asriran.com/fa/rss/1/4",
-    "Asriran": "https://www.asriran.com/fa/rss/allnews",
-
-    # 14. Entekhab — մասնագիտացված + ընդհանուր (entekhab.ir/fa/rss)
-    "Entekhab (بین الملل)": "https://www.entekhab.ir/fa/rss/3",
-    "Entekhab (سیاست)": "https://www.entekhab.ir/fa/rss/2",
-    "Entekhab (اقتصاد)": "https://www.entekhab.ir/fa/rss/5",
     "Entekhab": "https://www.entekhab.ir/fa/rss/allnews",
-
-    # 15. Alef
     "Alef": [
         "https://www.alef.ir/rss/latest/all.xml",
         "https://www.alef.ir/rss/latest.xml",
     ],
-
-    # 16. Mashregh News — մասնագիտացված + ընդհանուր (mashreghnews.ir/rss-help)
-    "Mashregh News (تحولات منطقه)": "https://www.mashreghnews.ir/rss/tp/368",
-    "Mashregh News (تحولات غرب آسیا)": "https://www.mashreghnews.ir/rss/tp/41",
-    "Mashregh News (جهان)": "https://www.mashreghnews.ir/rss/tp/5",
-    "Mashregh News (سیاست)": "https://www.mashreghnews.ir/rss/tp/2",
-    "Mashregh News (دفاع و امنیت)": "https://www.mashreghnews.ir/rss/tp/11",
-    "Mashregh News (دیدگاه)": "https://www.mashreghnews.ir/rss/tp/360",
     "Mashregh News": "https://www.mashreghnews.ir/rss",
-
-    # 17. Etemad Online
     "Etemad Online": [
         "https://www.etemadonline.com/fa/feeds/",
         "https://www.etemadonline.com/feeds/",
     ],
-
-    # 18. Jamaran
     "Jamaran": [
         "https://www.jamaran.news/fa/feeds/",
         "https://www.jamaran.news/feeds/",
     ],
-
-    # 19. Hamshahri Online — մասնագիտացված + ընդհանուր (hamshahrionline.ir/rss-help)
-    "Hamshahri Online (روسیه و قفقاز)": "https://www.hamshahrionline.ir/rss/tp/59",
-    "Hamshahri Online (سیاست خارجی)": "https://www.hamshahrionline.ir/rss/tp/241",
-    "Hamshahri Online (غرب آسیا)": "https://www.hamshahrionline.ir/rss/tp/52",
-    "Hamshahri Online (جهان)": "https://www.hamshahrionline.ir/rss/tp/11",
-    "Hamshahri Online (دیدگاه)": "https://www.hamshahrionline.ir/rss/tp/539",
-    "Hamshahri Online (دفاع-امنیت)": "https://www.hamshahrionline.ir/rss/tp/497",
-    "Hamshahri Online (انرژی)": "https://www.hamshahrionline.ir/rss/tp/709",
-    "Hamshahri Online": "https://www.hamshahrionline.ir/rss",
-
-    # 20. Donya-e-Eqtesad — /feeds/ և /fa/feeds/
     "Donya-e-Eqtesad": [
         "https://donya-e-eqtesad.com/feeds/",
         "https://donya-e-eqtesad.com/fa/feeds/",
     ],
-
-    # 21. Eghtesadnews — /feeds/ և /fa/feeds/
     "Eghtesadnews": [
         "https://www.eghtesadnews.com/feeds/",
         "https://www.eghtesadnews.com/fa/feeds/",
     ],
-
-    # 22. Eghtesad Online — ճշտված հոսքերը /fa/updates/ հասցեով են (eghtesadonline.com/fa/rss)
-    "Eghtesad Online (اقتصاد جهان)": "https://www.eghtesadonline.com/fa/updates/14",
-    "Eghtesad Online (سیاسی)": "https://www.eghtesadonline.com/fa/updates/11",
-    "Eghtesad Online (اخبار سیاسی)": "https://www.eghtesadonline.com/fa/updates/30",
-    "Eghtesad Online (نفت و انرژی)": "https://www.eghtesadonline.com/fa/updates/27",
-    "Eghtesad Online (اخبار اقتصادی)": "https://www.eghtesadonline.com/fa/updates/29",
     "Eghtesad Online": [
         "https://www.eghtesadonline.com/fa/updates/allnews",
         "https://www.eghtesadonline.com/fa/feeds/",
     ],
 
-    # 23. IRAS
+    # 7. Վերլուծական կենտրոններ և կովկասյան ուղղվածության հարթակներ
     "IRAS": [
         "https://www.iras.ir/feed/",
         "https://iras.ir/feed/",
     ],
-
-    # 24. Qafqaz
     "Qafqaz": [
         "https://qafqaz.ir/fa/feed/",
         "https://qafqaz.ir/feed/",
     ],
-
-    # 25. Azariha
     "Azariha": [
         "https://azariha.org/feed/",
         "https://www.azariha.org/feed/",
     ],
-
-    # 26. Iranian Diplomacy (RSS հաճախ 404 է՝ ունի նաև ուղիղ HTML պահեստային սկաներ ներքևում)
     "Iranian Diplomacy": [
         "http://www.irdiplomacy.ir/fa/rss/allnews",
         "https://www.irdiplomacy.ir/fa/rss/allnews",
-        "http://www.irdiplomacy.ir/rss",
     ],
 }
 
-# Պահեստային HTML էջեր այն կայքերի համար, որոնց RSS-ը երբեմն չի աշխատում կամ կորցնում է գլխավոր էջի լուրերը
-# always=True -> սկանավորում է ամեն անգամ, always=False -> միայն եթե այդ լրատվականի RSS-ները ձախողվել են
+# Թեթև HTML պահեստային սկաներ միայն Iranian Diplomacy-ի համար (միանում է միայն եթե նրա RSS-ը ձախողվի)
 HTML_FALLBACK_PAGES = [
     {
         "source": "Iranian Diplomacy (HTML)",
         "outlet": "Iranian Diplomacy",
         "urls": ["http://www.irdiplomacy.ir/", "https://www.irdiplomacy.ir/"],
-        "always": True,
-    },
-    {
-        "source": "Donya-e-Eqtesad (HTML)",
-        "outlet": "Donya-e-Eqtesad",
-        "urls": ["https://donya-e-eqtesad.com/"],
-        "always": True,
-    },
-    {
-        "source": "Tasnim (ترکیه و اوراسیا HTML)",
-        "outlet": "Tasnim",
-        "urls": ["https://www.tasnimnews.ir/fa/service/1414/%D8%AA%D8%B1%DA%A9%DB%8C%D9%87-%D9%88-%D8%A7%D9%88%D8%B1%D8%A7%D8%B3%DB%8C%D8%A7"],
-        "always": True,
-    },
-    {
-        "source": "Tabnak (بین الملل HTML)",
-        "outlet": "Tabnak",
-        "urls": ["https://tabnak.ir/fa/world", "https://www.tabnak.ir/fa/world"],
-        "always": False,
-    },
-    {
-        "source": "ILNA (سیاسی HTML)",
-        "outlet": "ILNA",
-        "urls": ["https://www.ilna.ir/%D8%A8%D8%AE%D8%B4-%D8%B3%DB%8C%D8%A7%D8%B3%DB%8C-3", "https://www.ilna.ir/"],
-        "always": False,
-    },
-    {
-        "source": "Nour News (HTML)",
-        "outlet": "Nour News",
-        "urls": ["https://nournews.ir/"],
-        "always": False,
-    },
-    {
-        "source": "Fars News (HTML)",
-        "outlet": "Fars News",
-        "urls": ["https://farsnews.ir/?lang=fa"],
-        "always": False,
-    },
-    {
-        "source": "IRIB News (HTML)",
-        "outlet": "IRIB News",
-        "urls": ["https://www.irib-news.ir/", "https://www.iribnews.ir/"],
-        "always": False,
-    },
-    {
-        "source": "YJC (HTML)",
-        "outlet": "YJC",
-        "urls": ["https://yjc.ir/", "https://www.yjc.ir/"],
-        "always": False,
-    },
-    {
-        "source": "SNN (HTML)",
-        "outlet": "SNN",
-        "urls": ["https://snn.ir/"],
-        "always": False,
-    },
-    {
-        "source": "Asriran (HTML)",
-        "outlet": "Asriran",
-        "urls": ["https://www.asriran.com/"],
-        "always": False,
-    },
-    {
-        "source": "Entekhab (HTML)",
-        "outlet": "Entekhab",
-        "urls": ["https://www.entekhab.ir/"],
-        "always": False,
-    },
-    {
-        "source": "Alef (HTML)",
-        "outlet": "Alef",
-        "urls": ["https://www.alef.ir/"],
-        "always": False,
-    },
-    {
-        "source": "Eghtesad Online (HTML)",
-        "outlet": "Eghtesad Online",
-        "urls": ["https://www.eghtesadonline.com/"],
-        "always": False,
-    },
-    {
-        "source": "IRAS (HTML)",
-        "outlet": "IRAS",
-        "urls": ["https://www.iras.ir/"],
-        "always": False,
-    },
-    {
-        "source": "Qafqaz (HTML)",
-        "outlet": "Qafqaz",
-        "urls": ["https://qafqaz.ir/fa/"],
-        "always": False,
-    },
-    {
-        "source": "Azariha (HTML)",
-        "outlet": "Azariha",
-        "urls": ["https://azariha.org/"],
-        "always": False,
+        "max_links": 40,
     },
 ]
 
 # Հանրային իրանական տելեգրամյան ալիքների username-ները (առանց @-ի)
 TELEGRAM_CHANNELS = [
-    # Նախորդ ցուցակ
     "Tasnimnews",
     "irna_1313",
     "snntv",
@@ -445,7 +251,296 @@ TELEGRAM_CHANNELS = [
     "isna94",
     "den_ir",
     "YjcNewsChannel",
-    # Լրացուցիչ հաստատված պաշտոնական ալիքներ (նաև որպես պահուստ՝ երբ կայքի RSS-ն արգելափակվում է)
+    # Լրացուցիչ պաշտոնական ալիքներ՝ RSS-ներից բացի լրացուցիչ ապահովագրության համար
     "Farsna",
-    "FarsNewsInt",
     "Nournews_ir",
+    "EtemadOnline",
+    "ilnair",
+    "IR_Azariha",
+]
+
+HOST_ALIASES = {
+    "tasnimnews.com": "tasnimnews.ir",
+    "irib-news.ir": "iribnews.ir",
+}
+
+SKIP_LINK_SUBSTRINGS = (
+    "/rss", "/feed", "/login", "/register", "/auth", "/search",
+    "/archive", "/tag/", "/tags/", "/author/", "/category/",
+    "/contact", "/about", "/privacy", "/ads", "/print/",
+    "javascript:", "mailto:", "tel:",
+)
+
+_thread_local = threading.local()
+
+
+def get_session():
+    session = getattr(_thread_local, "session", None)
+    if session is None:
+        session = requests.Session()
+        retry = Retry(
+            total=1,
+            backoff_factor=0.6,
+            status_forcelist=(429, 500, 502, 503, 504),
+            allowed_methods=frozenset(["GET"]),
+        )
+        adapter = HTTPAdapter(max_retries=retry, pool_connections=4, pool_maxsize=4)
+        session.mount("http://", adapter)
+        session.mount("https://", adapter)
+        session.headers.update(HEADERS)
+        _thread_local.session = session
+    return session
+
+
+def smart_get(url, timeout=REQUEST_TIMEOUT):
+    session = get_session()
+    try:
+        return session.get(url, timeout=timeout, allow_redirects=True)
+    except requests.exceptions.SSLError:
+        return session.get(url, timeout=timeout, allow_redirects=True, verify=False)
+    except requests.exceptions.ConnectionError:
+        time.sleep(0.5)
+        return session.get(url, timeout=timeout, allow_redirects=True)
+
+
+def get_outlet_name(source):
+    return source.split(" (", 1)[0].strip()
+
+
+def normalize_persian(text):
+    if not text:
+        return ""
+    replacements = {
+        "ي": "ی",
+        "ى": "ی",
+        "ئ": "ی",
+        "ك": "ک",
+        "آ": "ا",
+        "أ": "ا",
+        "إ": "ا",
+        "ة": "ه",
+        "\u0640": "",
+        "\u200c": " ",
+        "\u200e": " ",
+        "\u200f": " ",
+    }
+    for old, new in replacements.items():
+        text = text.replace(old, new)
+    text = re.sub(r"[\u064b-\u065f\u0670]", "", text)
+    return " ".join(text.split()).lower()
+
+
+def normalize_url(url):
+    if not url:
+        return ""
+    url = url.strip()
+    try:
+        parts = urlsplit(url)
+        host = parts.netloc.lower()
+        if host.startswith("www."):
+            host = host[4:]
+        host = HOST_ALIASES.get(host, host)
+        clean_query = urlencode(
+            [(k, v) for k, v in parse_qsl(parts.query) if not k.lower().startswith("utm_")]
+        )
+        path = unquote(parts.path).rstrip("/")
+        return urlunsplit(("https", host, path, clean_query, ""))
+    except Exception:
+        return url.rstrip("/")
+
+
+def display_url(url):
+    if not url:
+        return ""
+    url = url.strip()
+    try:
+        parts = urlsplit(url)
+        clean_query = urlencode(
+            [(k, v) for k, v in parse_qsl(parts.query) if not k.lower().startswith("utm_")]
+        )
+        path = unquote(parts.path).rstrip("/")
+        return urlunsplit((parts.scheme.lower() or "https", parts.netloc.lower(), path, clean_query, ""))
+    except Exception:
+        return url.rstrip("/")
+
+
+def compile_word_pattern(word):
+    w = normalize_persian(word)
+    return re.compile(rf"(?<![{PERSIAN_WORD_CHARS}]){re.escape(w)}(?![{PERSIAN_WORD_CHARS}])")
+
+
+NORMALIZED_KEYWORDS = [normalize_persian(k) for k in KEYWORDS]
+WORD_KEYWORD_PATTERNS = [compile_word_pattern(k) for k in KEYWORDS_WORD_BOUNDARY]
+NORMALIZED_SECONDARY_KEYWORDS = [normalize_persian(k) for k in SECONDARY_KEYWORDS]
+WORD_SECONDARY_PATTERNS = [compile_word_pattern(k) for k in SECONDARY_KEYWORDS_WORD_BOUNDARY]
+
+
+def matches_keywords(text):
+    norm = normalize_persian(text)
+    return any(kw in norm for kw in NORMALIZED_KEYWORDS) or any(
+        p.search(norm) for p in WORD_KEYWORD_PATTERNS
+    )
+
+
+def matches_secondary_keywords(text):
+    norm = normalize_persian(text)
+    return any(kw in norm for kw in NORMALIZED_SECONDARY_KEYWORDS) or any(
+        p.search(norm) for p in WORD_SECONDARY_PATTERNS
+    )
+
+
+def clean_html(raw_html):
+    if not raw_html:
+        return ""
+    return BeautifulSoup(raw_html, "html.parser").get_text(" ", strip=True)
+
+
+def parse_entry_time(entry, now_utc=None):
+    for key in ("published_parsed", "updated_parsed", "created_parsed"):
+        parsed_time = entry.get(key)
+        if parsed_time:
+            try:
+                dt = datetime.fromtimestamp(calendar.timegm(parsed_time), tz=timezone.utc)
+                if now_utc is None or dt <= now_utc + timedelta(hours=2):
+                    return dt
+            except Exception:
+                pass
+    for key in ("published", "updated", "created"):
+        raw = entry.get(key)
+        if raw and isinstance(raw, str):
+            try:
+                dt = parsedate_to_datetime(raw.strip())
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                dt = dt.astimezone(timezone.utc)
+                if now_utc is None or dt <= now_utc + timedelta(hours=2):
+                    return dt
+            except Exception:
+                pass
+    return None
+
+
+def parse_feed_bytes(content_bytes):
+    feed = feedparser.parse(content_bytes)
+    if feed.entries:
+        return feed
+    try:
+        text = content_bytes.decode("utf-8", errors="ignore")
+        cleaned = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", text)
+        feed2 = feedparser.parse(cleaned)
+        if feed2.entries:
+            return feed2
+    except Exception:
+        pass
+    return feed
+
+
+def load_seen_urls():
+    if os.path.exists(SEEN_FILE):
+        try:
+            with open(SEEN_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, list):
+                    ordered = list(dict.fromkeys(normalize_url(str(x)) for x in data if x))
+                    return ordered, set(ordered)
+        except Exception as e:
+            print(f"Warning: could not read {SEEN_FILE}: {type(e).__name__}")
+    return [], set()
+
+
+def add_seen(url, seen_list, seen_set):
+    norm = normalize_url(url)
+    if norm and norm not in seen_set:
+        seen_set.add(norm)
+        seen_list.append(norm)
+
+
+def save_seen_urls(seen_list):
+    trimmed = seen_list[-MAX_SEEN_ITEMS:]
+    with open(SEEN_FILE, "w", encoding="utf-8") as f:
+        json.dump(trimmed, f, ensure_ascii=False, indent=2)
+
+
+def fetch_article_text(url, fallback_text=""):
+    fallback_trimmed = fallback_text[:MAX_FALLBACK_CHARS]
+    try:
+        resp = smart_get(url, timeout=REQUEST_TIMEOUT)
+        if resp.status_code != 200:
+            return fallback_trimmed
+        soup = BeautifulSoup(resp.content, "html.parser")
+        for tag in soup(["script", "style", "nav", "header", "footer", "aside", "form"]):
+            tag.decompose()
+
+        container = soup.find("article") or soup
+        paragraphs = [
+            p.get_text(" ", strip=True)
+            for p in container.find_all("p")
+            if len(p.get_text(" ", strip=True)) > 25
+        ]
+        full_text = "\n".join(paragraphs).strip()
+        if len(full_text) >= 150:
+            return full_text[:MAX_ARTICLE_CHARS]
+        return fallback_trimmed
+    except Exception as e:
+        print(f"Error fetching full article {url}: {type(e).__name__}: {e}")
+        return fallback_trimmed
+
+
+def scan_single_rss(source, urls, cutoff, now_utc, seen_set):
+    url_list = [urls] if isinstance(urls, str) else list(urls)
+    last_error = None
+
+    for url in url_list:
+        try:
+            resp = smart_get(url, timeout=REQUEST_TIMEOUT)
+            if resp.status_code != 200:
+                last_error = f"HTTP {resp.status_code} ({url})"
+                continue
+
+            feed = parse_feed_bytes(resp.content)
+            if not feed.entries:
+                last_error = f"0 entries ({url})"
+                continue
+
+            primary_matches = []
+            secondary_candidates = []
+            skipped_keys = []
+            fresh_count = 0
+
+            for entry in feed.entries:
+                raw_link = (entry.get("link") or "").strip()
+                if not raw_link:
+                    continue
+                raw_link = urljoin(url, raw_link)
+                seen_key = normalize_url(raw_link)
+                if not seen_key or seen_key in seen_set:
+                    continue
+
+                published = parse_entry_time(entry, now_utc=now_utc)
+                if published and published < cutoff:
+                    continue
+
+                fresh_count += 1
+                title = clean_html(entry.get("title", ""))
+                summary = clean_html(entry.get("summary", "") or entry.get("description", ""))
+                content_val = ""
+                if entry.get("content") and isinstance(entry.get("content"), list):
+                    content_val = clean_html(entry["content"][0].get("value", ""))
+
+                combined = f"{title}\n{summary}\n{content_val}".strip()
+                item_data = {
+                    "type": "rss",
+                    "source": source,
+                    "outlet": get_outlet_name(source),
+                    "title": title,
+                    "fallback_text": combined[:MAX_FALLBACK_CHARS],
+                    "prefetched_text": None,
+                    "url": display_url(raw_link),
+                    "fetch_url": raw_link,
+                    "seen_key": seen_key,
+                    "published_ts": published.timestamp() if published else 0.0,
+                }
+
+                if matches_keywords(combined):
+                    primary_matches.append(item_data)
+                elif ENABLE_SECONDARY_FILTER
