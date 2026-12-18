@@ -30,6 +30,10 @@ LOOKBACK_HOURS = 12.0  # Առաջին փորձին երեկվա բաց թողն�
 MAX_ARTICLES_PER_RUN = 15
 MAX_ARTICLE_CHARS = 25000
 MAX_FALLBACK_CHARS = 12000
+RECENT_SENT_FILE = "recent_sent.json"
+RECENT_SENT_HOURS = 48.0       # Վերջին 48 ժամում ուղարկվածների հետ համեմատել
+MAX_RECENT_SENT = 40           # Առավելագույն քանակը՝ տոկեններ խնայելու համար
+SEND_DUPLICATE_NOTICE = True  # False = լուռ բաց թողնել, True = ուղարկել 1 տողանոց «Վերատպում․..» նշում
 
 REQUEST_TIMEOUT = (6, 10)  # (connect timeout, read timeout)
 MAX_WORKERS = 6            # Բալանսավորված զուգահեռություն՝ արագ աշխատանք առանց կայքերի WAF-ը գրգռելու
@@ -460,6 +464,71 @@ def save_seen_urls(seen_list):
     with open(SEEN_FILE, "w", encoding="utf-8") as f:
         json.dump(trimmed, f, ensure_ascii=False, indent=2)
 
+def load_recent_sent():
+    if os.path.exists(RECENT_SENT_FILE):
+        try:
+            with open(RECENT_SENT_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, list):
+                    cutoff_ts = time.time() - RECENT_SENT_HOURS * 3600
+                    fresh = [
+                        item for item in data
+                        if isinstance(item, dict)
+                        and item.get("digest")
+                        and float(item.get("ts", 0)) >= cutoff_ts
+                    ]
+                    return fresh[-MAX_RECENT_SENT:]
+        except Exception as e:
+            print(f"Warning: could not read {RECENT_SENT_FILE}: {type(e).__name__}")
+    return []
+
+
+def save_recent_sent(recent_list):
+    cutoff_ts = time.time() - RECENT_SENT_HOURS * 3600
+    trimmed = [
+        item for item in recent_list
+        if isinstance(item, dict) and float(item.get("ts", 0)) >= cutoff_ts
+    ][-MAX_RECENT_SENT:]
+    with open(RECENT_SENT_FILE, "w", encoding="utf-8") as f:
+        json.dump(trimmed, f, ensure_ascii=False, indent=2)
+
+
+def parse_gemini_result(raw_text, recent_items):
+    text = (raw_text or "").strip()
+    if not text:
+        return None
+
+    first_line, _, rest = text.partition("\n")
+    first_clean = first_line.strip().strip("*#` ")
+
+    if first_clean.upper().startswith("DUPLICATE"):
+        if len(rest.strip()) < 200:
+            if not recent_items:
+                return None
+            after_colon = first_clean.split(":", 1)[1].strip() if ":" in first_clean else first_clean
+            m = re.search(r"\b(\d+)\b", after_colon)
+            ref_item = None
+            if m:
+                idx = int(m.group(1))
+                if 1 <= idx <= len(recent_items):
+                    ref_item = recent_items[idx - 1]
+            if ref_item is None:
+                return None
+            reason = after_colon.split("|", 1)[1].strip() if "|" in after_colon else ""
+            return {"status": "duplicate", "ref_item": ref_item, "reason": reason}
+
+    if first_clean.upper().startswith("DIGEST:"):
+        digest = first_clean.split(":", 1)[1].strip()
+        body = rest.strip()
+        if not body:
+            return None
+        if not digest:
+            digest = " ".join(body.split())[:220]
+        return {"status": "new", "text": body, "digest": digest[:300]}
+
+    # Պահուստային՝ եթե մոդելը մոռանա DIGEST: տողը, նյութը չի կորչի
+    fallback_digest = " ".join(text.split())[:220]
+    return {"status": "new", "text": text, "digest": fallback_digest}
 
 def fetch_article_text(url, fallback_text=""):
     fallback_trimmed = fallback_text[:MAX_FALLBACK_CHARS]
@@ -934,10 +1003,29 @@ def fetch_telegram_matches(hours=LOOKBACK_HOURS, seen_set=None):
     return matched, list(dict.fromkeys(skipped))
 
 
-def format_news_with_gemini(client, candidate_models, source, title, article_text):
+def format_news_with_gemini(client, candidate_models, source, title, article_text, recent_items=None):
+    recent_items = recent_items or []
+    recent_block = ""
+    if recent_items:
+        lines = [
+            f"{i}. [{item.get('source', '')}] {item.get('digest', '')}"
+            for i, item in enumerate(recent_items, 1)
+        ]
+        recent_block = f"""
+Վերջին 48 ժամում արդեն ուղարկված նյութերի ցանկ․
+{chr(10).join(lines)}
+
+Կրկնության ստուգում (շատ խիստ կանոն).
+- Սկզբում ստուգիր՝ արդյոք ներկայացվող նյութը պարզապես վերատպում կամ վերաշարադրանք է վերևի ցանկի նյութերից մեկի (նույն խոսնակը/աղբյուրը, նույն հայտարարությունը կամ իրադարձությունը և նույն բովանդակությունը)։
+- Եթե կա թեկուզ մեկ նոր փաստ, նոր մեջբերում, նոր թիվ, նոր ժամկետ, լրացուցիչ արձագանք կամ այլ պաշտոնյայի մեկնաբանություն, ապա սա կրկնություն ՉԷ․ մշակիր սովորականի պես։
+- ՄԻԱՅՆ այն դեպքում, երբ ոչ մի էական նոր փաստ չկա և նյութը նույնական է ցանկի որևէ կետի հետ, պատասխանիր ՄԻԱՅՆ մեկ տողով՝
+DUPLICATE: <համարը> | <2-5 բառով նյութի էությունը հայերեն>
+(օրինակ՝ DUPLICATE: 1 | Բորուջերդիի հայտարարությունը Զանգեզուրի մասին)
+"""
+
     prompt = f"""
 Ներկայացրու ստորև տրված իրանական լրատվական կամ վերլուծական նյութը մաքուր, բնական հայերեն լրատվական ոճով։ Պաշտոնական կարճ լուրերի դեպքում ճշգրիտ թարգմանիր և սեղմ շարադրիր բոլոր կարևոր մասերը, իսկ ծավալուն հոդվածների ու հարցազրույցների դեպքում պարտադիր չէ բառացի կամ ամբողջական թարգմանություն անել․ խնդիրը նյութի կարևոր հատվածների հստակ ու ճշգրիտ փոխանցումն է։
-
+{recent_block}
 Կանոններ.
 - Առանց քո սեփական վերլուծությունների, գնահատականների, «կարևորության մակարդակի», էմոջիների, markdown նշանների (** կամ ##) և ավելորդ ներածությունների։
 - Ուղիղ շարադրիր փաստերը՝ պահպանելով պաշտոնյաների անունները, պաշտոնները և առանցքային ուղիղ մեջբերումները («...»,- նշել է նա։)։
@@ -951,6 +1039,11 @@ def format_news_with_gemini(client, candidate_models, source, title, article_tex
 - Եթե սա հարցազրույց է, փորձագիտական զրույց կամ պատգամավորի/պաշտոնյայի ծավալուն ելույթ՝ գրիր կապակցված պարբերություններով (առանց կետերի)՝ առանձնացնելով հիմնական դիրքորոշումները, զգուշացումները, քննադատությունն ու առաջարկները։
 - Եթե սա թեզիսային վերլուծական կամ հեղինակային հոդված է՝ առաջին նախադասությամբ նշիր լրատվամիջոցը, հեղինակին (եթե կա) և թեման, ապա գծիկներով (-) հստակ փոխանցիր կարևորագույն փաստարկներն ու եզրակացությունները (կետերի քանակն արհեստականորեն մի՛ սահմանափակիր, և ամեն կետի սկզբում մի՛ կրկնիր «Հեղինակը նշում է» ձևակերպումը)։
 - Եթե հոդվածն ունի խառը կառուցվածք՝ հիմնական թեզերը տուր գծիկներով (-), իսկ կարևոր մեջբերումները, ամփոփ պատճառաբանությունները, կոնկրետ առաջարկներն ու վերջնական կոչերը՝ առանձին կարճ պարբերություններով։
+
+Պատասխանի առաջին տողը (եթե կրկնություն ՉԷ).
+- Նյութի հիմնական տեքստից առաջ ամենաառաջին տողով գրիր մեկ կարճ նախադասություն հետևյալ ձևաչափով․
+DIGEST: <խոսնակը կամ լրատվամիջոցը, գլխավոր փաստն ու առանցքային թիվը/թեման>
+- Ապա թող մեկ դատարկ տող և նոր շարադրիր հայերեն նյութը։
 
 Աղբյուր՝ {source}
 Վերնագիր՝ {title}
