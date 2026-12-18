@@ -18,6 +18,8 @@ jobs:
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: main
       - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
@@ -28,8 +30,11 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: python georgia_monitor.py
       - name: Save seen URLs
+        if: always()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add georgia_seen.json || true
-          git diff --staged --quiet || (git commit -m "Update georgia_seen.json" && git pull --rebase && git push)
+          for f in georgia_seen.json georgia_recent_sent.json; do
+            [ -f "$f" ] && git add "$f"
+          done
+          git diff --staged --quiet || (git commit -m "Update Georgia seen URLs" && git pull --rebase && git push)
