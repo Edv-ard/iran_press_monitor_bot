@@ -170,6 +170,7 @@ TELEGRAM_CHANNELS = [
     "sulinfoge",
     "tvPirveli_ge",
     "MtavariNow",
+    "InterPressNews",
 ]
 
 SKIP_PATH_PARTS = (
