@@ -67,6 +67,7 @@ FILTER_MODELS = [
 
 # 2-րդ փուլ՝ որակյալ թարգմանություն (միայն զտիչն անցած իրական նոր նյութերի համար)
 TRANSLATE_MODELS = [
+    "gemini-helium",
     "gemini-4-hydrogen",
     "gemini-3.8-flash",
     "gemini-3.6-flash",
@@ -516,33 +517,43 @@ def save_recent_sent(recent_list):
         json.dump(trimmed, f, ensure_ascii=False, indent=2)
 
 
-def call_gemini_models(client, models, prompt, exhausted_models):
+def call_gemini_models(client, models, prompt, exhausted_models, retries_per_model=2):
     last_err = None
     for model_name in models:
         if model_name in exhausted_models:
             continue
-        try:
-            response = client.models.generate_content(
-                model=model_name,
-                contents=prompt,
-            )
-            if response and response.text:
-                print(f"Success with model: {model_name}")
-                return response.text.strip()
-        except Exception as e:
-            err_str = str(e)
-            print(f"Model {model_name} failed: {err_str[:250]}")
-            last_err = e
-            if (
-                "429" in err_str
-                or "RESOURCE_EXHAUSTED" in err_str
-                or "404" in err_str
-                or "NOT_FOUND" in err_str
-            ):
-                exhausted_models.add(model_name)
-                print(f"Model marked unavailable for this run: {model_name}")
-                continue
-            time.sleep(2)
+        for attempt in range(retries_per_model):
+            try:
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                )
+                if response and response.text:
+                    print(f"Success with model: {model_name}")
+                    return response.text.strip()
+            except Exception as e:
+                err_str = str(e)
+                print(
+                    f"Model {model_name} (attempt {attempt + 1}/{retries_per_model}) failed: "
+                    f"{err_str[:250]}"
+                )
+                last_err = e
+                if (
+                    "429" in err_str
+                    or "RESOURCE_EXHAUSTED" in err_str
+                    or "404" in err_str
+                    or "NOT_FOUND" in err_str
+                    or "400" in err_str
+                    or "INVALID_ARGUMENT" in err_str
+                    or "not supported" in err_str.lower()
+                ):
+                    exhausted_models.add(model_name)
+                    print(f"Model marked unavailable for this run: {model_name}")
+                    break
+                if attempt < retries_per_model - 1:
+                    time.sleep(4 * (attempt + 1))
+                else:
+                    time.sleep(1)
 
     print(f"Զգուշացում․ չհաջողվեց ստանալ պատասխան մոդելներից։ Վերջին սխալը՝ {last_err}")
     return None
@@ -1236,7 +1247,7 @@ if __name__ == "__main__":
     client = genai.Client(
         api_key=GEMINI_API_KEY,
         http_options=types.HttpOptions(
-            timeout=30000,
+            timeout=60000,
             retry_options=types.HttpRetryOptions(attempts=1),
         ),
     )
