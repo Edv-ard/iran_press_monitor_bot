@@ -656,8 +656,8 @@ def fetch_google_news_rss_fallback(source, site_url_or_domain, seen_set):
     domain = normalize_host(site_url_or_domain)
     if not domain:
         return {"ok": False, "source": f"{source} (GNews)", "total": 0, "fresh": 0, "primary": [], "secondary": [], "skipped": [], "error": "no domain"}
-    # Առանց when:1d-ի՝ վրացալեզու կայքերի վրա դատարկ պատասխաններից խուսափելու համար (ժամանակային զտումը կոդն ինքն է անում)
-    query = quote_plus(f"site:{domain}")
+    # when:2d՝ որպեսզի Google News-ը բերի միայն վերջին 1-2 օրվա թարմ նյութերը՝ առանց հին հոդվածներով լցվելու
+    query = quote_plus(f"site:{domain} when:2d")
     gnews_url = f"https://news.google.com/rss/search?q={query}&hl=ka&gl=GE&ceid=GE:ka"
     cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
     primary = []
@@ -668,7 +668,7 @@ def fetch_google_news_rss_fallback(source, site_url_or_domain, seen_set):
         if resp.status_code != 200:
             return {"ok": False, "source": f"{source} (GNews)", "total": 0, "fresh": 0, "primary": [], "secondary": [], "skipped": [], "error": f"HTTP {resp.status_code}"}
         feed = feedparser.parse(resp.content)
-        for entry in feed.entries[:50]:
+        for entry in feed.entries:
             raw_link = (entry.get("link") or "").strip()
             if not raw_link:
                 continue
