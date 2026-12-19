@@ -7,17 +7,8 @@ import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
-from urllib.parse import (
-    parse_qsl,
-    quote_plus,
-    unquote,
-    urldefrag,
-    urlencode,
-    urljoin,
-    urlparse,
-    urlsplit,
-    urlunsplit,
-)
+from email.utils import parsedate_to_datetime
+from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlsplit, urlunsplit
 
 import feedparser
 import requests
@@ -30,31 +21,29 @@ from urllib3.util.retry import Retry
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-TELEGRAM_TOKEN = os.environ["GEORGIA_TELEGRAM_TOKEN"].strip()
-CHAT_ID = os.environ["GEORGIA_CHAT_ID"].strip()
+TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"].strip()
+CHAT_ID = os.environ["CHAT_ID"].strip()
 GEMINI_API_KEY = os.environ["GEMINI_API_KEY"].strip()
 
-SEEN_FILE = "georgia_seen.json"
+SEEN_FILE = "seen_urls.json"
 MAX_SEEN_ITEMS = 10000
-LOOKBACK_HOURS = 12.0
-MAX_ARTICLES_PER_RUN = 10
+LOOKBACK_HOURS = 12.0  # Առաջին փորձին երեկվա բաց թողնվածները որսալու համար կարող ես ժամանակավոր դնել 24.0
+MAX_ARTICLES_PER_RUN = 15
 MAX_ARTICLE_CHARS = 25000
 MAX_FALLBACK_CHARS = 12000
-RECENT_SENT_FILE = "georgia_recent_sent.json"
-RECENT_SENT_HOURS = 48.0       # Վերջին 48 ժամում ուղարկված նյութերի հետ համեմատել
-MAX_RECENT_SENT = 40           # Առավելագույնը վերջին 40 նյութը
-SEND_DUPLICATE_NOTICE = True   # True = մեկ տողանոց «Վերատպում․..» նշում, False = լուռ բաց թողնել
-MAX_LINKS_PER_HTML_SITE = 60
-REQUEST_TIMEOUT = (5, 8)  # 5 վրկ միացում, 8 վրկ ընթերցում
-MAX_WORKERS = 6           # Զուգահեռ սկանավորում՝ արագ ու անվտանգ
+RECENT_SENT_FILE = "recent_sent.json"
+RECENT_SENT_HOURS = 48.0       # Վերջին 48 ժամում ուղարկվածների հետ համեմատել
+MAX_RECENT_SENT = 40           # Առավելագույն քանակը՝ տոկեններ խնայելու համար
+SEND_DUPLICATE_NOTICE = True   # False = լուռ բաց թողնել, True = ուղարկել 1 տողանոց «Վերատպում․..» նշում
 
-# Եթե HTML կայքը տա 403 / timeout / 0 հղում (JS-ով էջ), ավտոմատ կօգտվի Google News RSS-ից
-ENABLE_GOOGLE_NEWS_FALLBACK = True
+REQUEST_TIMEOUT = (6, 10)  # (connect timeout, read timeout)
+MAX_WORKERS = 6            # Բալանսավորված զուգահեռություն՝ արագ աշխատանք առանց կայքերի WAF-ը գրգռելու
 
-# Երկրորդ փուլի ստուգում (round-robin բաշխում բոլոր կայքերի միջև)
+# Երկրորդ փուլի ստուգում (եթե վերնագրում/լիդում հիմնական բառերը չկան, բայց կան SECONDARY_KEYWORDS՝
+# բացում է հոդվածն ու ներսում փնտրում KEYWORDS-ը)։ Անջատելու համար դարձրու False։
 ENABLE_SECONDARY_FILTER = True
-MAX_SECONDARY_FETCHES = 25
-MAX_SECONDARY_PER_SITE = 4
+MAX_SECONDARY_FETCHES = 40     # Ընդհանուր սահմանաչափ՝ round-robin բաշխմամբ բոլոր աղբյուրների միջև
+MAX_SECONDARY_PER_OUTLET = 5   # Ամեն լրատվականից առավելագույնը քանի 2-րդ փուլի հոդված ստուգվի
 
 HEADERS = {
     "User-Agent": (
@@ -62,10 +51,15 @@ HEADERS = {
         "AppleWebKit/537.36 (KHTML, like Gecko) "
         "Chrome/124.0.0.0 Safari/537.36"
     ),
-    "Accept-Language": "ka-GE,ka;q=0.9,en;q=0.5",
+    "Accept": (
+        "application/rss+xml, application/atom+xml, application/xml, "
+        "text/xml, text/html;q=0.9, */*;q=0.8"
+    ),
+    "Accept-Language": "fa-IR,fa;q=0.9,en-US;q=0.8,en;q=0.7",
+    "Cache-Control": "no-cache",
 }
 
-# 1-ին փուլ՝ արագ և մեծ լիմիտով զտիչ (SKIP և DUPLICATE ստուգման համար)
+# 1-ին փուլ՝ արագ և մեծ լիմիտով զտիչ (միայն կրկնությունների ստուգման համար)
 FILTER_MODELS = [
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
@@ -73,6 +67,7 @@ FILTER_MODELS = [
 
 # 2-րդ փուլ՝ որակյալ թարգմանություն (միայն զտիչն անցած իրական նոր նյութերի համար)
 TRANSLATE_MODELS = [
+    "gemini-helium",
     "gemini-4-hydrogen",
     "gemini-3.8-flash",
     "gemini-3.6-flash",
@@ -80,140 +75,228 @@ TRANSLATE_MODELS = [
     "gemini-3.1-flash-lite",
 ]
 
-# Հիմնական բանալի բառեր (արմատային regex՝ վրացերեն հոլովված ձևերն ու TRIPP-ը բռնելու համար)
-PRIMARY_PATTERNS = [
-    r"სომხეთ",
-    r"სომეხ",
-    r"სომხურ",
-    r"ერევან",
-    r"ერევნ",
-    r"ფაშინიან",
-    r"მირზოიან",
-    r"ზანგეზურ",
-    r"სიუნიქ",
-    r"მეღრი",
-    r"არცახ",
-    r"ყარაბაღ",
-    r"სადახლო",
-    r"ბაგრატაშენ",
-    r"მშვიდობის\s+გზაჯვარედინ",
-    r"ტრამპის\s+გზ",
-    r"ტრამპის\s+მარშრუტ",
-    r"ტრამპის\s+დერეფ",
-    r"(?<![a-z0-9])tripp(?![a-z0-9])",
-    r"(?<![ა-ჰ])ტრიპპ(?![ა-ჰ])",
-    r"ბაქო[\s\-–—]+თბილისი[\s\-–—]+ყარს",
-    r"(?<![ა-ჰ])ლარს(?:ი|ს|მა|ზე|ში|თან|ამდე)",
+# Պարսկական/լատինական տառերի հավաքածու՝ բառասահմանային regex-ի համար
+PERSIAN_WORD_CHARS = r"اآبپتثجچحخدذرزژسشصضطظعغفقکگلمنوهیةءؤئa-z0-9"
+
+# Բանալի բառեր (Substring համընկնում)
+# Ուշադրություն․ normalize_persian-ը آ->ا, ئ->ی և \u200c->" " է դարձնում
+KEYWORDS = [
+    "ارمنستان",
+    "پاشینیان",
+    "زنگزور",
+    "زنگه زور",
+    "دالان ترامپ",
+    "کریدور ترامپ",
+    "مسیر ترامپ",
+    "گذرگاه ترامپ",
+    "تقاطع صلح",
+    "چهارراه صلح",
+    "ارمنی",
+    "ایروان",
+    "ارامنه",
+    "جمهوری آذربایجان",
+    "سیونیک",
+    "قره باغ",
+    "آرتساخ",
+    "نوردوز",
+    "آگاراک",
 ]
 
-# 2-րդ փուլի ուղղորդող բառեր (մաքրված՝ առանց «საზღვარგარეთ», «განსაზღვრული», «კასპის მუნიციპალიტეტი» կեղծ համընկնումների)
-SECONDARY_PATTERNS = [
-    r"სამხრეთ\s+კავკასი",
-    r"კავკასი",
-    r"დერეფან",
-    r"დერეფნ",
-    r"ტრანზიტ",
-    r"რკინიგზ",
-    r"ანაკლი",
-    r"სასაზღვრო",
-    r"სახელმწიფო\s+საზღვ",
-    r"ნავთობსადენ",
-    r"გაზსადენ",
-    r"საბაჟო",
-    r"კასპიის",
+# Կարճ կամ երկիմաստ հիմնական բառեր՝ միայն ամբողջական բառով համընկնումով
+KEYWORDS_WORD_BOUNDARY = [
+    "تریپ",
+    "tripp",
+    "مغری",
+    "میغری",
 ]
 
-PRIMARY_REGEX = re.compile("|".join(PRIMARY_PATTERNS))
-SECONDARY_REGEX = re.compile("|".join(SECONDARY_PATTERNS))
+# 2-րդ փուլի ուղղորդող բառեր (Substring համընկնում)
+SECONDARY_KEYWORDS = [
+    "قفقاز",
+    "باکو",
+    "نخجوان",
+    "کریدور",
+    "دالان",
+    "ترانزیت",
+    "گذرگاه",
+]
 
-# Հաստատված վրացալեզու RSS հոսքեր
+# 2-րդ փուլի բառասահմանային բառեր (որ «ارس»-ը չբռնի فارس, فارسی, ارسال, مدارس, پارس բառերը)
+SECONDARY_KEYWORDS_WORD_BOUNDARY = [
+    "ارس",
+]
+
+# Բոլոր 26 իրանական լրատվականների օպտիմալացված RSS ցանկը (42 հոսք՝ առանց ավելորդ կրկնությունների)։
+# Եթե արժեքը ցուցակ է (list), առաջին հղումը ձախողվելու դեպքում ավտոմատ փորձում է հաջորդը։
 RSS_FEEDS = {
-    "Netgazeti": "https://netgazeti.ge/feed/",
-    "Batumelebi": "https://batumelebi.ge/feed/",
+    # 1. Mehr News — 3 թեմատիկ + ընդհանուր
+    "Mehr (ایران در جهان)": "https://www.mehrnews.com/rss/tp/72",
+    "Mehr (اوراسیا)": "https://www.mehrnews.com/rss/tp/528",
+    "Mehr (بین الملل)": "https://www.mehrnews.com/rss/tp/8",
+    "Mehr": "https://www.mehrnews.com/rss",
+
+    # 2. IRNA — 3 թեմատիկ + ընդհանուր
+    "IRNA (سیاست خارجی)": "https://www.irna.ir/rss/tp/1003421",
+    "IRNA (آسیای میانه)": "https://www.irna.ir/rss/tp/1001748",
+    "IRNA (جهان)": "https://www.irna.ir/rss/tp/1",
+    "IRNA": "https://www.irna.ir/rss",
+
+    # 3. ISNA — 3 թեմատիկ + ընդհանուր
+    "ISNA (جهان)": "https://www.isna.ir/rss/tp/17",
+    "ISNA (سیاست خارجی)": "https://www.isna.ir/rss/tp/161",
+    "ISNA (گزارش و تحلیل)": "https://www.isna.ir/rss/tp/149",
+    "ISNA": "https://www.isna.ir/rss",
+
+    # 4. Tasnim — 3 թեմատիկ + ընդհանուր (բոլորը .ir)
+    "Tasnim (ترکیه و اوراسیا)": "https://www.tasnimnews.ir/fa/rss/feed/0/7/1414/rss",
+    "Tasnim (دیپلماسی ایران)": "https://www.tasnimnews.ir/fa/rss/feed/0/7/95/rss",
+    "Tasnim (بین الملل)": "https://www.tasnimnews.ir/fa/rss/feed/0/7/8/rss",
+    "Tasnim": "https://www.tasnimnews.ir/fa/rss/feed/0/8/0/rss",
+
+    # 5. Կովկասյան/Եվրասիական կամ արտաքին քաղաքական առանձին հոսք ունեցող կայքեր
+    "Khabar Online (آسیای میانه و قفقاز)": "https://www.khabaronline.ir/rss/tp/61",
+    "Khabar Online": "https://www.khabaronline.ir/rss",
+
+    "Hamshahri Online (روسیه و قفقاز)": "https://www.hamshahrionline.ir/rss/tp/59",
+    "Hamshahri Online": "https://www.hamshahrionline.ir/rss",
+
+    "YJC (اوراسیا)": "https://yjc.ir/fa/rss/9/250",
+    "YJC": [
+        "https://yjc.ir/fa/rss/allnews",
+        "https://www.yjc.ir/fa/rss/allnews",
+    ],
+
+    "Asriran (سیاست خارجی)": "https://www.asriran.com/fa/rss/1/2",
+    "Asriran": "https://www.asriran.com/fa/rss/allnews",
+
+    # 6. Այլ պաշտոնական, վերլուծական և տնտեսական լրատվամիջոցներ (ընդհանուր հոսք + պահեստային URL)
+    "Fars News": [
+        "https://farsnews.ir/rss",
+        "https://www.farsnews.ir/rss",
+    ],
+    "ILNA": [
+        "https://www.ilna.ir/rss",
+        "https://www.ilna.ir/fa/rss",
+    ],
+    "IRIB News": [
+        "https://www.irib-news.ir/fa/rss/allnews",
+        "https://www.iribnews.ir/fa/rss/allnews",
+    ],
+    "SNN": "https://snn.ir/fa/rss/allnews",
+    "Nour News": [
+        "https://nournews.ir/feeds/",
+        "https://nournews.ir/fa/rss",
+    ],
+    "Tabnak": [
+        "https://www.tabnak.ir/fa/rss/allnews",
+        "https://tabnak.ir/fa/rss/allnews",
+    ],
+    "Entekhab": "https://www.entekhab.ir/fa/rss/allnews",
+    "Alef": [
+        "https://www.alef.ir/rss/latest/all.xml",
+        "https://www.alef.ir/rss/latest.xml",
+    ],
+    "Mashregh News": "https://www.mashreghnews.ir/rss",
+    "Etemad Online": [
+        "https://www.etemadonline.com/fa/feeds/",
+        "https://www.etemadonline.com/feeds/",
+    ],
+    "Jamaran": [
+        "https://www.jamaran.news/fa/feeds/",
+        "https://www.jamaran.news/feeds/",
+    ],
+    "Donya-e-Eqtesad": [
+        "https://donya-e-eqtesad.com/feeds/",
+        "https://donya-e-eqtesad.com/fa/feeds/",
+    ],
+    "Eghtesadnews": [
+        "https://www.eghtesadnews.com/feeds/",
+        "https://www.eghtesadnews.com/fa/feeds/",
+    ],
+    "Eghtesad Online": [
+        "https://www.eghtesadonline.com/fa/updates/allnews",
+        "https://www.eghtesadonline.com/fa/feeds/",
+    ],
+
+    # 7. Վերլուծական կենտրոններ և կովկասյան ուղղվածության հարթակներ
+    "IRAS": [
+        "https://www.iras.ir/feed/",
+        "https://iras.ir/feed/",
+    ],
+    "Qafqaz": [
+        "https://qafqaz.ir/fa/feed/",
+        "https://qafqaz.ir/feed/",
+    ],
+    "Azariha": [
+        "https://azariha.org/feed/",
+        "https://www.azariha.org/feed/",
+    ],
+    "Iranian Diplomacy": [
+        "http://www.irdiplomacy.ir/fa/rss/allnews",
+        "https://www.irdiplomacy.ir/fa/rss/allnews",
+    ],
 }
 
-# Վրացական լրատվական և պաշտոնական կայքեր (ուղիղ HTML ընթերցում + Google News RSS fallback)
-HTML_SOURCES = {
-    "1TV.ge": "https://1tv.ge/",
-    "Imedinews": "https://imedinews.ge/ge/",
-    "Formula News": "https://formulanews.ge/",
-    "BM.ge": "https://bm.ge/",
-    "BPN.ge": "https://www.bpn.ge/",
-    "On.ge": "https://on.ge/",
-    "Tabula": "https://tabula.ge/ge",
-    "TV Pirveli": "https://tvpirveli.ge/ka/",
-    "Kviris Palitra": "https://kvirispalitra.ge/",
-    "Kvira.ge": "https://kvira.ge/",
-    "Ajara TV": "https://ajaratv.ge/",
-    "News.ge": "https://news.ge/",
-    "GFSIS": "https://gfsis.org/category/%E1%83%9E%E1%83%A3%E1%83%91%E1%83%9A%E1%83%98%E1%83%99%E1%83%90%E1%83%AA%E1%83%98%E1%83%94%E1%83%91%E1%83%98/",
-    "Gov.ge": "https://www.gov.ge/index.php?lang_id=geo&sec_id=291",
-    "President.ge": "https://president.ge/",
-    "Parliament.ge": "https://parliament.ge/",
-    "MFA.gov.ge": "https://mfa.gov.ge/news",
-    "MOD.gov.ge": "https://mod.gov.ge/ge",
-    "Police.ge": "https://police.ge/news",
-}
-
-# Հաստատված հանրային վրացալեզու Telegram ալիքներ (առանց @-ի)
-TELEGRAM_CHANNELS = [
-    "RadioTavisupleba",
-    "rustavi2_news",
-    "SputnikSaqartvelo",
-    "businessmediageo",
-    "Netgazeti_Batumelebi",
-    "sulinfoge",
-    "tvPirveli_ge",
-    "MtavariNow",
+# Թեթև HTML պահեստային սկաներ միայն Iranian Diplomacy-ի համար (միանում է միայն եթե նրա RSS-ը ձախողվի)
+HTML_FALLBACK_PAGES = [
+    {
+        "source": "Iranian Diplomacy (HTML)",
+        "outlet": "Iranian Diplomacy",
+        "urls": ["http://www.irdiplomacy.ir/", "https://www.irdiplomacy.ir/"],
+        "max_links": 40,
+    },
 ]
 
-SKIP_PATH_PARTS = (
-    "/tag/",
-    "/tags/",
-    "/category/",
-    "/author/",
-    "/search",
-    "/login",
-    "/register",
-    "/contact",
-    "/about",
-    "/privacy",
-    "/terms",
-    "/policy",
-    "/cookie",
-    "/archive",
-    "/rss",
-    "/feed",
-    "/sitemap",
-    "/video",
-    "/photo",
-    "/gallery",
-    "/audio",
-    "/podcast",
-    "/live",
-    "/tv-guide",
-    "/show/",
-    ".pdf",
-    ".jpg",
-    ".jpeg",
-    ".png",
-    ".webp",
-    ".gif",
-    ".mp4",
-    ".mp3",
-    ".zip",
+# Հանրային իրանական տելեգրամյան ալիքների username-ները (առանց @-ի)
+TELEGRAM_CHANNELS = [
+    "Tasnimnews",
+    "irna_1313",
+    "snntv",
+    "KH_B2",
+    "Khabar_Fouri",
+    "iras_institute",
+    "irdiplomacy_ir",
+    "iribnews",
+    "sepah_pasdaran",
+    "sepahcybery",
+    "mehrnews",
+    "isna94",
+    "den_ir",
+    "YjcNewsChannel",
+    # Լրացուցիչ պաշտոնական ալիքներ՝ RSS-ներից բացի լրացուցիչ ապահովագրության համար
+    "Farsna",
+    "Nournews_ir",
+    "EtemadOnline",
+    "ilnair",
+    "IR_Azariha",
+]
+
+HOST_ALIASES = {
+    "tasnimnews.com": "tasnimnews.ir",
+    "irib-news.ir": "iribnews.ir",
+}
+
+SKIP_LINK_SUBSTRINGS = (
+    "/rss", "/feed", "/login", "/register", "/auth", "/search",
+    "/archive", "/tag/", "/tags/", "/author/", "/category/",
+    "/contact", "/about", "/privacy", "/ads", "/print/",
+    "javascript:", "mailto:", "tel:",
 )
 
-GEORGIAN_TO_ARMENIAN = {
-    "ა": "ա", "ბ": "բ", "გ": "գ", "დ": "դ", "ე": "ե",
-    "ვ": "վ", "ზ": "զ", "თ": "թ", "ი": "ի", "კ": "կ",
-    "ლ": "լ", "მ": "մ", "ნ": "ն", "ო": "ո", "პ": "պ",
-    "ჟ": "ժ", "რ": "ր", "ს": "ս", "ტ": "տ", "უ": "ու",
-    "ფ": "փ", "ქ": "ք", "ღ": "ղ", "ყ": "ղ", "შ": "շ",
-    "ჩ": "չ", "ც": "ց", "ძ": "ձ", "წ": "ծ", "ჭ": "ճ",
-    "ხ": "խ", "ჯ": "ջ", "ჰ": "հ",
-}
-GEORGIAN_LEAK_RE = re.compile(r"[\u10A0-\u10FF\u1C90-\u1CBF]+")
+ARTICLE_BODY_SELECTORS = (
+    "[itemprop='articleBody']",
+    "div.story",
+    "div.item-body",
+    "div.item-text",
+    "div.news-body",
+    "div.news-text",
+    "div.news_text",
+    "div.article-body",
+    "div.body",
+    "div.post-content",
+    "div.entry-content",
+    "div.content-text",
+)
 
 _thread_local = threading.local()
 
@@ -224,7 +307,7 @@ def get_session():
         session = requests.Session()
         retry = Retry(
             total=1,
-            backoff_factor=0.5,
+            backoff_factor=0.6,
             status_forcelist=(429, 500, 502, 503, 504),
             allowed_methods=frozenset(["GET"]),
         )
@@ -243,43 +326,35 @@ def smart_get(url, timeout=REQUEST_TIMEOUT):
     except requests.exceptions.SSLError:
         return session.get(url, timeout=timeout, allow_redirects=True, verify=False)
     except requests.exceptions.ConnectionError:
-        time.sleep(0.4)
+        time.sleep(0.5)
         return session.get(url, timeout=timeout, allow_redirects=True)
 
 
-def normalize_georgian(text):
+def get_outlet_name(source):
+    return source.split(" (", 1)[0].strip()
+
+
+def normalize_persian(text):
     if not text:
         return ""
-    text = text.replace("\u00a0", " ").replace("\u200c", " ")
+    replacements = {
+        "ي": "ی",
+        "ى": "ی",
+        "ئ": "ی",
+        "ك": "ک",
+        "آ": "ا",
+        "أ": "ا",
+        "إ": "ا",
+        "ة": "ه",
+        "\u0640": "",
+        "\u200c": " ",
+        "\u200e": " ",
+        "\u200f": " ",
+    }
+    for old, new in replacements.items():
+        text = text.replace(old, new)
+    text = re.sub(r"[\u064b-\u065f\u0670]", "", text)
     return " ".join(text.split()).lower()
-
-
-def clean_georgian_leaks(text):
-    if not text:
-        return ""
-    # Մաքրում է անտեսանելի zero-width սիմվոլները (օր.՝ \u200b)
-    text = re.sub(r"[\u200b\u200c\u200d\ufeff]", "", text)
-
-    def repl(match):
-        chunk = match.group(0)
-        start = match.start()
-        at_word_start = start == 0 or not ("\u0531" <= text[start - 1] <= "\u0587")
-        is_upper = 0x1C90 <= ord(chunk[0]) <= 0x1CBF
-        out = []
-        for idx, ch in enumerate(chunk.lower()):
-            if idx == 0 and at_word_start and ch == "ო":
-                arm = "օ"
-            elif idx == 0 and at_word_start and ch == "ე":
-                arm = "է"
-            else:
-                arm = GEORGIAN_TO_ARMENIAN.get(ch, "")
-            out.append(arm)
-        converted = "".join(out)
-        if is_upper and converted:
-            converted = converted[0].upper() + converted[1:]
-        return converted
-
-    return GEORGIAN_LEAK_RE.sub(repl, text)
 
 
 def normalize_url(url):
@@ -291,6 +366,7 @@ def normalize_url(url):
         host = parts.netloc.lower()
         if host.startswith("www."):
             host = host[4:]
+        host = HOST_ALIASES.get(host, host)
         clean_query = urlencode(
             [(k, v) for k, v in parse_qsl(parts.query) if not k.lower().startswith("utm_")]
         )
@@ -315,12 +391,29 @@ def display_url(url):
         return url.rstrip("/")
 
 
+def compile_word_pattern(word):
+    w = normalize_persian(word)
+    return re.compile(rf"(?<![{PERSIAN_WORD_CHARS}]){re.escape(w)}(?![{PERSIAN_WORD_CHARS}])")
+
+
+NORMALIZED_KEYWORDS = [normalize_persian(k) for k in KEYWORDS]
+WORD_KEYWORD_PATTERNS = [compile_word_pattern(k) for k in KEYWORDS_WORD_BOUNDARY]
+NORMALIZED_SECONDARY_KEYWORDS = [normalize_persian(k) for k in SECONDARY_KEYWORDS]
+WORD_SECONDARY_PATTERNS = [compile_word_pattern(k) for k in SECONDARY_KEYWORDS_WORD_BOUNDARY]
+
+
 def matches_keywords(text):
-    return bool(PRIMARY_REGEX.search(normalize_georgian(text)))
+    norm = normalize_persian(text)
+    return any(kw in norm for kw in NORMALIZED_KEYWORDS) or any(
+        p.search(norm) for p in WORD_KEYWORD_PATTERNS
+    )
 
 
 def matches_secondary_keywords(text):
-    return bool(SECONDARY_REGEX.search(normalize_georgian(text)))
+    norm = normalize_persian(text)
+    return any(kw in norm for kw in NORMALIZED_SECONDARY_KEYWORDS) or any(
+        p.search(norm) for p in WORD_SECONDARY_PATTERNS
+    )
 
 
 def clean_html(raw_html):
@@ -329,36 +422,44 @@ def clean_html(raw_html):
     return BeautifulSoup(raw_html, "html.parser").get_text(" ", strip=True)
 
 
-def normalize_host(url):
-    return urlparse(url).netloc.lower().removeprefix("www.")
+def parse_entry_time(entry, now_utc=None):
+    for key in ("published_parsed", "updated_parsed", "created_parsed"):
+        parsed_time = entry.get(key)
+        if parsed_time:
+            try:
+                dt = datetime.fromtimestamp(calendar.timegm(parsed_time), tz=timezone.utc)
+                if now_utc is None or dt <= now_utc + timedelta(hours=2):
+                    return dt
+            except Exception:
+                pass
+    for key in ("published", "updated", "created"):
+        raw = entry.get(key)
+        if raw and isinstance(raw, str):
+            try:
+                dt = parsedate_to_datetime(raw.strip())
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                dt = dt.astimezone(timezone.utc)
+                if now_utc is None or dt <= now_utc + timedelta(hours=2):
+                    return dt
+            except Exception:
+                pass
+    return None
 
 
-def is_same_site(candidate_url, base_url):
-    cand_host = normalize_host(candidate_url)
-    base_host = normalize_host(base_url)
-    if not cand_host or not base_host:
-        return False
-    return (
-        cand_host == base_host
-        or cand_host.endswith("." + base_host)
-        or base_host.endswith("." + cand_host)
-    )
-
-
-def is_valid_article_link(link, base_url):
-    parsed = urlparse(link)
-    if parsed.scheme not in ("http", "https"):
-        return False
-    if not is_same_site(link, base_url):
-        return False
-    path = parsed.path.lower().rstrip("/")
-    if path in ("", "/ka", "/ge", "/en", "/ru", "/am", "/az"):
-        return False
-    if any(part in path for part in SKIP_PATH_PARTS):
-        return False
-    if normalize_url(link) == normalize_url(base_url):
-        return False
-    return True
+def parse_feed_bytes(content_bytes):
+    feed = feedparser.parse(content_bytes)
+    if feed.entries:
+        return feed
+    try:
+        text = content_bytes.decode("utf-8", errors="ignore")
+        cleaned = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", text)
+        feed2 = feedparser.parse(cleaned)
+        if feed2.entries:
+            return feed2
+    except Exception:
+        pass
+    return feed
 
 
 def load_seen_urls():
@@ -416,33 +517,43 @@ def save_recent_sent(recent_list):
         json.dump(trimmed, f, ensure_ascii=False, indent=2)
 
 
-def call_gemini_models(client, models, prompt, exhausted_models):
+def call_gemini_models(client, models, prompt, exhausted_models, retries_per_model=2):
     last_err = None
     for model_name in models:
         if model_name in exhausted_models:
             continue
-        try:
-            response = client.models.generate_content(
-                model=model_name,
-                contents=prompt,
-            )
-            if response and response.text:
-                print(f"Success with model: {model_name}")
-                return response.text.strip()
-        except Exception as e:
-            err_str = str(e)
-            print(f"Model {model_name} failed: {err_str[:250]}")
-            last_err = e
-            if (
-                "429" in err_str
-                or "RESOURCE_EXHAUSTED" in err_str
-                or "404" in err_str
-                or "NOT_FOUND" in err_str
-            ):
-                exhausted_models.add(model_name)
-                print(f"Model marked unavailable for this run: {model_name}")
-                continue
-            time.sleep(2)
+        for attempt in range(retries_per_model):
+            try:
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                )
+                if response and response.text:
+                    print(f"Success with model: {model_name}")
+                    return response.text.strip()
+            except Exception as e:
+                err_str = str(e)
+                print(
+                    f"Model {model_name} (attempt {attempt + 1}/{retries_per_model}) failed: "
+                    f"{err_str[:250]}"
+                )
+                last_err = e
+                if (
+                    "429" in err_str
+                    or "RESOURCE_EXHAUSTED" in err_str
+                    or "404" in err_str
+                    or "NOT_FOUND" in err_str
+                    or "400" in err_str
+                    or "INVALID_ARGUMENT" in err_str
+                    or "not supported" in err_str.lower()
+                ):
+                    exhausted_models.add(model_name)
+                    print(f"Model marked unavailable for this run: {model_name}")
+                    break
+                if attempt < retries_per_model - 1:
+                    time.sleep(4 * (attempt + 1))
+                else:
+                    time.sleep(1)
 
     print(f"Զգուշացում․ չհաջողվեց ստանալ պատասխան մոդելներից։ Վերջին սխալը՝ {last_err}")
     return None
@@ -453,14 +564,9 @@ def parse_screen_result(raw_text, recent_items):
     if not text:
         return {"status": "new"}
 
-    first_line, _, rest = text.partition("\n")
-    first_clean = first_line.strip().strip("*#` ")
-
-    if first_clean.upper().strip(".! ") == "SKIP" and len(rest.strip()) < 100:
-        return {"status": "skip"}
-
-    if recent_items and first_clean.upper().startswith("DUPLICATE"):
-        after_colon = first_clean.split(":", 1)[1].strip() if ":" in first_clean else first_clean
+    first_line = text.partition("\n")[0].strip().strip("*#` ")
+    if recent_items and first_line.upper().startswith("DUPLICATE"):
+        after_colon = first_line.split(":", 1)[1].strip() if ":" in first_line else first_line
         m = re.search(r"\b(\d+)\b", after_colon)
         if m:
             idx = int(m.group(1))
@@ -469,7 +575,7 @@ def parse_screen_result(raw_text, recent_items):
                 return {
                     "status": "duplicate",
                     "ref_item": recent_items[idx - 1],
-                    "reason": clean_georgian_leaks(reason),
+                    "reason": reason,
                 }
 
     return {"status": "new"}
@@ -496,304 +602,365 @@ def parse_translation_result(raw_text):
     return {"text": text, "digest": fallback_digest}
 
 
+def extract_best_article_text(html_bytes):
+    soup = BeautifulSoup(html_bytes, "html.parser")
+    for tag in soup(["script", "style", "noscript", "nav", "header", "footer", "aside", "form", "iframe"]):
+        tag.decompose()
+
+    candidates = []
+
+    def collect_from(node):
+        if not node:
+            return
+        paragraphs = [
+            p.get_text(" ", strip=True)
+            for p in node.find_all("p")
+            if len(p.get_text(" ", strip=True)) > 20
+        ]
+        text = "\n".join(paragraphs).strip()
+        if len(text) < 150:
+            # Որոշ իրանական կայքերում տեքստը <p>-ի փոխարեն լինում է <div>/<br>-երի մեջ
+            raw_lines = [
+                line.strip()
+                for line in node.get_text("\n", strip=True).splitlines()
+                if len(line.strip()) > 25
+            ]
+            alt_text = "\n".join(raw_lines).strip()
+            if len(alt_text) > len(text):
+                text = alt_text
+        if text:
+            candidates.append(text)
+
+    for sel in ARTICLE_BODY_SELECTORS:
+        for node in soup.select(sel):
+            collect_from(node)
+
+    if not candidates or max(len(c) for c in candidates) < 250:
+        for node in soup.find_all(["article", "main"]):
+            collect_from(node)
+
+    if not candidates or max(len(c) for c in candidates) < 250:
+        all_p = [
+            p.get_text(" ", strip=True)
+            for p in soup.find_all("p")
+            if len(p.get_text(" ", strip=True)) > 25
+        ]
+        if all_p:
+            candidates.append("\n".join(all_p).strip())
+
+    if not candidates:
+        return ""
+    return max(candidates, key=len)
+
+
 def fetch_article_text(url, fallback_text=""):
     fallback_trimmed = fallback_text[:MAX_FALLBACK_CHARS]
-    if "news.google.com" in urlparse(url).netloc.lower():
-        return fallback_trimmed, True
     try:
         resp = smart_get(url, timeout=REQUEST_TIMEOUT)
         if resp.status_code != 200:
-            print(f"Article HTTP {resp.status_code}: {url}")
+            print(f"Article HTTP {resp.status_code} (fallback to RSS): {url}")
             return fallback_trimmed, False
-        soup = BeautifulSoup(resp.content, "html.parser")
-        for tag in soup(["script", "style", "noscript", "nav", "header", "footer", "aside", "form"]):
-            tag.decompose()
-
-        container = soup.find("article") or soup.find("main") or soup
-        paragraphs = [
-            p.get_text(" ", strip=True)
-            for p in container.find_all("p")
-            if len(p.get_text(" ", strip=True)) > 25
-        ]
-        full_text = "\n".join(paragraphs).strip()
-        if len(full_text) >= 80:
+        full_text = extract_best_article_text(resp.content)
+        if len(full_text) >= 150:
             return full_text[:MAX_ARTICLE_CHARS], True
-        return fallback_trimmed, True
+        print(f"Article body too short ({len(full_text)} chars, fallback to RSS): {url}")
+        return fallback_trimmed, False
     except Exception as e:
-        print(f"Error fetching full article {url}: {type(e).__name__}")
+        print(f"Error fetching full article (fallback to RSS) {url}: {type(e).__name__}: {e}")
         return fallback_trimmed, False
 
 
-def scan_single_rss(source, url, cutoff, seen_set):
-    try:
-        resp = smart_get(url, timeout=REQUEST_TIMEOUT)
-        if resp.status_code != 200:
-            return {"ok": False, "source": source, "primary": [], "secondary": [], "skipped": [], "error": f"HTTP {resp.status_code}"}
-        feed = feedparser.parse(resp.content)
-        primary = []
-        secondary = []
-        skipped = []
-        for entry in feed.entries[:30]:
-            raw_link = (entry.get("link") or "").strip()
-            if not raw_link:
-                continue
-            seen_key = normalize_url(raw_link)
-            if not seen_key or seen_key in seen_set:
+def scan_single_rss(source, urls, cutoff, now_utc, seen_set):
+    url_list = [urls] if isinstance(urls, str) else list(urls)
+    last_error = None
+
+    for url in url_list:
+        try:
+            resp = smart_get(url, timeout=REQUEST_TIMEOUT)
+            if resp.status_code != 200:
+                last_error = f"HTTP {resp.status_code} ({url})"
                 continue
 
-            parsed_time = entry.get("published_parsed") or entry.get("updated_parsed")
-            published = None
-            if parsed_time:
-                published = datetime.fromtimestamp(calendar.timegm(parsed_time), tz=timezone.utc)
-            if published and published < cutoff:
+            feed = parse_feed_bytes(resp.content)
+            if not feed.entries:
+                last_error = f"0 entries ({url})"
                 continue
 
-            title = clean_html(entry.get("title", ""))
-            summary = clean_html(entry.get("summary", "") or entry.get("description", ""))
-            content_val = ""
-            if entry.get("content") and isinstance(entry.get("content"), list):
-                content_val = clean_html(entry["content"][0].get("value", ""))
-            combined = f"{title}\n{summary}\n{content_val}".strip()
+            primary_matches = []
+            secondary_candidates = []
+            skipped_keys = []
+            fresh_count = 0
 
-            item_data = {
-                "type": "web",
-                "source": source,
-                "title": title,
-                "fallback_text": combined[:MAX_FALLBACK_CHARS],
-                "prefetched_text": None,
-                "url": display_url(raw_link),
-                "fetch_url": raw_link,
-                "seen_key": seen_key,
-                "published_ts": published.timestamp() if published else 0.0,
-            }
-            if matches_keywords(combined):
-                primary.append(item_data)
-            elif ENABLE_SECONDARY_FILTER and matches_secondary_keywords(combined):
-                secondary.append(item_data)
-            else:
-                skipped.append(seen_key)
-
-        return {"ok": True, "source": source, "total": len(feed.entries), "primary": primary, "secondary": secondary, "skipped": skipped, "error": None}
-    except Exception as e:
-        return {"ok": False, "source": source, "primary": [], "secondary": [], "skipped": [], "error": type(e).__name__}
-
-
-def fetch_google_news_rss_fallback(source, site_url, seen_set):
-    domain = normalize_host(site_url)
-    if not domain:
-        return {"ok": False, "source": f"{source} (GNews)", "primary": [], "secondary": [], "skipped": [], "error": "no domain"}
-    query = quote_plus(f"site:{domain} when:1d")
-    gnews_url = f"https://news.google.com/rss/search?q={query}&hl=ka&gl=GE&ceid=GE:ka"
-    cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
-    primary = []
-    skipped = []
-    try:
-        resp = smart_get(gnews_url, timeout=REQUEST_TIMEOUT)
-        if resp.status_code != 200:
-            return {"ok": False, "source": f"{source} (GNews)", "primary": [], "secondary": [], "skipped": [], "error": f"HTTP {resp.status_code}"}
-        feed = feedparser.parse(resp.content)
-        for entry in feed.entries[:30]:
-            raw_link = (entry.get("link") or "").strip()
-            if not raw_link:
-                continue
-            seen_key = normalize_url(raw_link)
-            if not seen_key or seen_key in seen_set:
-                continue
-            parsed_time = entry.get("published_parsed") or entry.get("updated_parsed")
-            published = None
-            if parsed_time:
-                published = datetime.fromtimestamp(calendar.timegm(parsed_time), tz=timezone.utc)
-                if published < cutoff:
+            for entry in feed.entries:
+                raw_link = (entry.get("link") or "").strip()
+                if not raw_link:
                     continue
-            title = clean_html(entry.get("title", ""))
-            summary = clean_html(entry.get("summary", "") or entry.get("description", ""))
-            combined = f"{title}\n{summary}".strip()
-            if matches_keywords(combined):
-                primary.append({
-                    "type": "web",
-                    "source": f"{source} (via Google News)",
+                raw_link = urljoin(url, raw_link)
+                seen_key = normalize_url(raw_link)
+                if not seen_key or seen_key in seen_set:
+                    continue
+
+                published = parse_entry_time(entry, now_utc=now_utc)
+                if published and published < cutoff:
+                    continue
+
+                fresh_count += 1
+                title = clean_html(entry.get("title", ""))
+                summary = clean_html(entry.get("summary", "") or entry.get("description", ""))
+                content_val = ""
+                if entry.get("content") and isinstance(entry.get("content"), list):
+                    content_val = clean_html(entry["content"][0].get("value", ""))
+
+                combined = f"{title}\n{summary}\n{content_val}".strip()
+                item_data = {
+                    "type": "rss",
+                    "source": source,
+                    "outlet": get_outlet_name(source),
                     "title": title,
                     "fallback_text": combined[:MAX_FALLBACK_CHARS],
-                    "prefetched_text": combined[:MAX_FALLBACK_CHARS],
+                    "prefetched_text": None,
                     "url": display_url(raw_link),
                     "fetch_url": raw_link,
                     "seen_key": seen_key,
                     "published_ts": published.timestamp() if published else 0.0,
-                })
-            else:
-                skipped.append(seen_key)
-        return {"ok": True, "source": f"{source} (GNews)", "total": len(feed.entries), "primary": primary, "secondary": [], "skipped": skipped, "error": None}
-    except Exception as e:
-        return {"ok": False, "source": f"{source} (GNews)", "primary": [], "secondary": [], "skipped": [], "error": type(e).__name__}
+                }
 
+                if matches_keywords(combined):
+                    primary_matches.append(item_data)
+                elif ENABLE_SECONDARY_FILTER and matches_secondary_keywords(combined):
+                    secondary_candidates.append(item_data)
+                else:
+                    skipped_keys.append(seen_key)
 
-def scan_single_html(source, url, seen_set):
-    try:
-        resp = smart_get(url, timeout=REQUEST_TIMEOUT)
-        if resp.status_code != 200:
-            if ENABLE_GOOGLE_NEWS_FALLBACK:
-                fb = fetch_google_news_rss_fallback(source, url, seen_set)
-                fb["used_gnews"] = True
-                fb["html_error"] = f"HTTP {resp.status_code}"
-                return fb
-            return {"ok": False, "source": source, "primary": [], "secondary": [], "skipped": [], "error": f"HTTP {resp.status_code}", "used_gnews": False}
-
-        soup = BeautifulSoup(resp.content, "html.parser")
-        for tag in soup(["script", "style", "noscript", "nav", "footer", "form"]):
-            tag.decompose()
-
-        link_titles = {}
-        for a in soup.find_all("a", href=True):
-            raw_href = a["href"].strip()
-            if not raw_href or raw_href.startswith(("javascript:", "mailto:", "tel:", "#")):
-                continue
-            full_url, _ = urldefrag(urljoin(resp.url, raw_href))
-            if not is_valid_article_link(full_url, resp.url):
-                continue
-            title = " ".join(a.get_text(" ", strip=True).split())
-            if len(title) < 20:
-                continue
-            key = normalize_url(full_url)
-            prev = link_titles.get(key)
-            if prev is None or len(title) > len(prev[1]):
-                link_titles[key] = (full_url, title)
-
-        if not link_titles:
-            if ENABLE_GOOGLE_NEWS_FALLBACK:
-                fb = fetch_google_news_rss_fallback(source, url, seen_set)
-                fb["used_gnews"] = True
-                fb["html_error"] = "0 links (JS page)"
-                return fb
-            return {"ok": False, "source": source, "primary": [], "secondary": [], "skipped": [], "error": "0 links", "used_gnews": False}
-
-        primary = []
-        secondary = []
-        skipped = []
-        unseen_count = 0
-        for seen_key, (raw_link, title) in link_titles.items():
-            if seen_key in seen_set:
-                continue
-            if unseen_count >= MAX_LINKS_PER_HTML_SITE:
-                break
-            unseen_count += 1
-            item_data = {
-                "type": "web",
+            return {
+                "ok": True,
                 "source": source,
-                "title": title,
-                "fallback_text": title[:MAX_FALLBACK_CHARS],
-                "prefetched_text": None,
-                "url": display_url(raw_link),
-                "fetch_url": raw_link,
-                "seen_key": seen_key,
-                "published_ts": 0.0,
+                "outlet": get_outlet_name(source),
+                "total": len(feed.entries),
+                "fresh": fresh_count,
+                "primary": primary_matches,
+                "secondary": secondary_candidates,
+                "skipped": skipped_keys,
+                "error": None,
             }
-            if matches_keywords(title):
-                primary.append(item_data)
-            elif ENABLE_SECONDARY_FILTER and matches_secondary_keywords(title):
-                secondary.append(item_data)
-            else:
-                skipped.append(seen_key)
+        except Exception as e:
+            last_error = f"{type(e).__name__}: {e} ({url})"
 
-        return {
-            "ok": True,
-            "source": source,
-            "total": len(link_titles),
-            "unseen": unseen_count,
-            "primary": primary,
-            "secondary": secondary,
-            "skipped": skipped,
-            "error": None,
-            "used_gnews": False,
-        }
-    except Exception as e:
-        if ENABLE_GOOGLE_NEWS_FALLBACK:
-            fb = fetch_google_news_rss_fallback(source, url, seen_set)
-            fb["used_gnews"] = True
-            fb["html_error"] = type(e).__name__
-            return fb
-        return {"ok": False, "source": source, "primary": [], "secondary": [], "skipped": [], "error": type(e).__name__, "used_gnews": False}
+    return {
+        "ok": False,
+        "source": source,
+        "outlet": get_outlet_name(source),
+        "total": 0,
+        "fresh": 0,
+        "primary": [],
+        "secondary": [],
+        "skipped": [],
+        "error": last_error or "Unknown error",
+    }
 
 
-def select_round_robin_candidates(candidates_by_site, max_total, max_per_site):
+def extract_html_links(html_bytes, base_url, max_links=40):
+    soup = BeautifulSoup(html_bytes, "html.parser")
+    base_host = urlsplit(base_url).netloc.lower().removeprefix("www.")
+    base_host = HOST_ALIASES.get(base_host, base_host)
+
+    results = []
+    seen_local = set()
+
+    for a in soup.find_all("a", href=True):
+        href = a["href"].strip()
+        if not href or href.startswith("#"):
+            continue
+        low = href.lower()
+        if any(bad in low for bad in SKIP_LINK_SUBSTRINGS):
+            continue
+
+        full_url = urljoin(base_url, href)
+        parts = urlsplit(full_url)
+        if parts.scheme.lower() not in ("http", "https"):
+            continue
+        host = parts.netloc.lower().removeprefix("www.")
+        host = HOST_ALIASES.get(host, host)
+        if host != base_host:
+            continue
+        path = unquote(parts.path).strip("/")
+        if not path or len(path) < 6 or not re.search(r"\d", path):
+            continue
+
+        title = " ".join(a.get_text(" ", strip=True).split())
+        if len(title) < 18:
+            continue
+
+        key = normalize_url(full_url)
+        if key in seen_local:
+            continue
+        seen_local.add(key)
+        results.append((full_url, key, title))
+        if len(results) >= max_links:
+            break
+
+    return results
+
+
+def scan_single_html_page(page_cfg, seen_set):
+    source = page_cfg["source"]
+    outlet = page_cfg["outlet"]
+    max_links = page_cfg.get("max_links", 40)
+    last_error = None
+
+    for url in page_cfg["urls"]:
+        try:
+            resp = smart_get(url, timeout=REQUEST_TIMEOUT)
+            if resp.status_code != 200:
+                last_error = f"HTTP {resp.status_code} ({url})"
+                continue
+
+            links = extract_html_links(resp.content, resp.url, max_links=max_links)
+            if not links:
+                last_error = f"0 article links ({url})"
+                continue
+
+            primary_matches = []
+            secondary_candidates = []
+            skipped_keys = []
+
+            for raw_link, seen_key, title in links:
+                if seen_key in seen_set:
+                    continue
+                item_data = {
+                    "type": "rss",
+                    "source": source,
+                    "outlet": outlet,
+                    "title": title,
+                    "fallback_text": title,
+                    "prefetched_text": None,
+                    "url": display_url(raw_link),
+                    "fetch_url": raw_link,
+                    "seen_key": seen_key,
+                    "published_ts": 0.0,
+                }
+                if matches_keywords(title):
+                    primary_matches.append(item_data)
+                elif ENABLE_SECONDARY_FILTER and matches_secondary_keywords(title):
+                    secondary_candidates.append(item_data)
+                else:
+                    skipped_keys.append(seen_key)
+
+            return {
+                "ok": True,
+                "source": source,
+                "outlet": outlet,
+                "total": len(links),
+                "fresh": len(primary_matches) + len(secondary_candidates) + len(skipped_keys),
+                "primary": primary_matches,
+                "secondary": secondary_candidates,
+                "skipped": skipped_keys,
+                "error": None,
+            }
+        except Exception as e:
+            last_error = f"{type(e).__name__}: {e} ({url})"
+
+    return {
+        "ok": False,
+        "source": source,
+        "outlet": outlet,
+        "total": 0,
+        "fresh": 0,
+        "primary": [],
+        "secondary": [],
+        "skipped": [],
+        "error": last_error or "Unknown error",
+    }
+
+
+def select_round_robin_candidates(candidates_by_outlet, max_total, max_per_outlet):
     selected = []
     deferred = 0
-    site_names = list(candidates_by_site.keys())
-    idx_map = {name: 0 for name in site_names}
+    outlet_names = list(candidates_by_outlet.keys())
+    idx_map = {name: 0 for name in outlet_names}
 
     while len(selected) < max_total:
         progressed = False
-        for name in site_names:
+        for name in outlet_names:
             if len(selected) >= max_total:
                 break
             idx = idx_map[name]
-            bucket = candidates_by_site[name]
-            if idx < len(bucket) and idx < max_per_site:
+            bucket = candidates_by_outlet[name]
+            if idx < len(bucket) and idx < max_per_outlet:
                 selected.append(bucket[idx])
                 idx_map[name] = idx + 1
                 progressed = True
         if not progressed:
             break
 
-    for name in site_names:
-        deferred += max(0, len(candidates_by_site[name]) - idx_map[name])
+    for name in outlet_names:
+        deferred += max(0, len(candidates_by_outlet[name]) - idx_map[name])
 
     return selected, deferred
 
 
 def check_secondary_item(item):
-    full_text, fetched_ok = fetch_article_text(
-        item["fetch_url"], fallback_text=item["fallback_text"]
-    )
-    if not fetched_ok:
-        return None, item
+    full_text, is_full = fetch_article_text(item["fetch_url"], fallback_text=item["fallback_text"])
     if matches_keywords(full_text):
         item["prefetched_text"] = full_text
+        item["is_full_text"] = is_full
         return True, item
     return False, item
 
 
-def fetch_web_matches(hours=LOOKBACK_HOURS, seen_set=None):
+def fetch_rss_and_html_matches(hours=LOOKBACK_HOURS, seen_set=None):
     if seen_set is None:
         seen_set = set()
-    cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
+    now_utc = datetime.now(timezone.utc)
+    cutoff = now_utc - timedelta(hours=hours)
 
     rss_results = []
-    html_results = []
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
-        rss_futs = [executor.submit(scan_single_rss, src, url, cutoff, seen_set) for src, url in RSS_FEEDS.items()]
-        html_futs = [executor.submit(scan_single_html, src, url, seen_set) for src, url in HTML_SOURCES.items()]
-        for f in as_completed(rss_futs):
-            rss_results.append(f.result())
-        for f in as_completed(html_futs):
-            html_results.append(f.result())
+        futures = [
+            executor.submit(scan_single_rss, source, urls, cutoff, now_utc, seen_set)
+            for source, urls in RSS_FEEDS.items()
+        ]
+        for future in as_completed(futures):
+            rss_results.append(future.result())
 
-    rss_ok = 0
-    for r in rss_results:
-        if r["ok"]:
-            rss_ok += 1
-            print(f"RSS OK {r['source']}: entries={r['total']}, pri={len(r['primary'])}, sec={len(r['secondary'])}")
+    order_map = {name: i for i, name in enumerate(RSS_FEEDS.keys())}
+    rss_results.sort(key=lambda r: order_map.get(r["source"], 999))
+
+    outlet_rss_ok = defaultdict(bool)
+    outlet_names_all = {get_outlet_name(name) for name in RSS_FEEDS.keys()}
+
+    for res in rss_results:
+        if res["ok"]:
+            outlet_rss_ok[res["outlet"]] = True
+            print(
+                f"RSS OK {res['source']}: entries={res['total']}, "
+                f"fresh={res['fresh']}, pri={len(res['primary'])}, sec={len(res['secondary'])}"
+            )
         else:
-            print(f"RSS FAIL {r['source']}: {r['error']}")
+            print(f"RSS FAIL {res['source']}: {res['error']}")
 
-    html_ok = 0
-    gnews_ok = 0
-    for r in html_results:
-        if r.get("used_gnews"):
-            if r["ok"]:
-                gnews_ok += 1
-                print(f"GNews OK {r['source']} (HTML {r.get('html_error')}): entries={r['total']}, pri={len(r['primary'])}")
+    html_targets = [
+        cfg for cfg in HTML_FALLBACK_PAGES
+        if not outlet_rss_ok.get(cfg["outlet"], False)
+    ]
+
+    html_results = []
+    if html_targets:
+        for cfg in html_targets:
+            res = scan_single_html_page(cfg, seen_set)
+            html_results.append(res)
+            if res["ok"]:
+                print(
+                    f"HTML OK {res['source']}: links={res['total']}, "
+                    f"fresh={res['fresh']}, pri={len(res['primary'])}, sec={len(res['secondary'])}"
+                )
             else:
-                print(f"HTML+GNews FAIL {r['source']}: HTML={r.get('html_error')}, GNews={r['error']}")
-        elif r["ok"]:
-            html_ok += 1
-            print(f"HTML OK {r['source']}: links={r['total']}, new={r['unseen']}, pri={len(r['primary'])}, sec={len(r['secondary'])}")
-        else:
-            print(f"HTML FAIL {r['source']}: {r['error']}")
+                print(f"HTML FAIL {res['source']}: {res['error']}")
 
     matched = []
     skipped_keys = []
     batch_keys = set()
-    secondary_by_site = defaultdict(list)
+    secondary_by_outlet = defaultdict(list)
     seen_secondary_keys = set()
 
     for res in rss_results + html_results:
@@ -802,34 +969,33 @@ def fetch_web_matches(hours=LOOKBACK_HOURS, seen_set=None):
             if key not in batch_keys:
                 batch_keys.add(key)
                 matched.append(item)
+
         for item in res["secondary"]:
             key = item["seen_key"]
             if key not in batch_keys and key not in seen_secondary_keys:
                 seen_secondary_keys.add(key)
-                secondary_by_site[item["source"]].append(item)
+                secondary_by_outlet[item["outlet"]].append(item)
+
         for key in res["skipped"]:
             if key not in batch_keys:
                 skipped_keys.append(key)
 
     selected_secondary, deferred_secondary = select_round_robin_candidates(
-        secondary_by_site,
+        secondary_by_outlet,
         max_total=MAX_SECONDARY_FETCHES,
-        max_per_site=MAX_SECONDARY_PER_SITE,
+        max_per_outlet=MAX_SECONDARY_PER_OUTLET,
     )
 
-    sec_hits = 0
+    secondary_hits = 0
     if selected_secondary:
         with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
             futures = [executor.submit(check_secondary_item, item) for item in selected_secondary]
-            for f in as_completed(futures):
-                hit, item = f.result()
-                if hit is None:
-                    # Հոդվածը չհաջողվեց բացել՝ չենք նշում որպես seen, հաջորդ անգամ կփորձի
-                    continue
+            for future in as_completed(futures):
+                hit, item = future.result()
                 key = item["seen_key"]
                 batch_keys.add(key)
                 if hit:
-                    sec_hits += 1
+                    secondary_hits += 1
                     matched.append(item)
                 else:
                     skipped_keys.append(key)
@@ -840,11 +1006,20 @@ def fetch_web_matches(hours=LOOKBACK_HOURS, seen_set=None):
         if k not in matched_keys and (k not in seen_secondary_keys or k in batch_keys)
     ]
 
-    print(
-        f"Web summary: RSS={rss_ok}/{len(RSS_FEEDS)}, HTML={html_ok}/{len(HTML_SOURCES)}, "
-        f"GNews={gnews_ok}, matched={len(matched)} (sec_hits={sec_hits}), "
-        f"sec_checked={len(selected_secondary)}/{MAX_SECONDARY_FETCHES}, sec_deferred={deferred_secondary}"
+    ok_outlets = sorted(
+        {r["outlet"] for r in rss_results if r["ok"]} | {r["outlet"] for r in html_results if r["ok"]}
     )
+    failed_outlets = sorted(outlet_names_all - set(ok_outlets))
+
+    print(
+        f"RSS/HTML summary: outlets_ok={len(ok_outlets)}/{len(outlet_names_all)}, "
+        f"matched={len(matched)} (sec_hits={secondary_hits}), "
+        f"sec_checked={len(selected_secondary)}/{MAX_SECONDARY_FETCHES}, "
+        f"sec_deferred={deferred_secondary}"
+    )
+    if failed_outlets:
+        print(f"Failed outlets: {', '.join(failed_outlets)}")
+
     return matched, final_skipped
 
 
@@ -857,8 +1032,9 @@ def scan_single_telegram(channel, cutoff, seen_set):
         resp = smart_get(url, timeout=REQUEST_TIMEOUT)
         if resp.status_code != 200:
             return {"ok": False, "channel": channel, "matched": [], "skipped": [], "error": f"HTTP {resp.status_code}"}
+
         soup = BeautifulSoup(resp.text, "html.parser")
-        messages = soup.select(".tgme_widget_message_wrap")[-20:]
+        messages = soup.select(".tgme_widget_message_wrap")
         matched = []
         skipped = []
         batch_local = set()
@@ -883,6 +1059,7 @@ def scan_single_telegram(channel, cutoff, seen_set):
                     msg_dt = msg_dt.astimezone(timezone.utc)
                 except ValueError:
                     msg_dt = None
+
             if msg_dt and msg_dt < cutoff:
                 continue
 
@@ -896,6 +1073,7 @@ def scan_single_telegram(channel, cutoff, seen_set):
                 matched.append({
                     "type": "tg",
                     "source": f"Telegram @{channel}",
+                    "outlet": f"Telegram @{channel}",
                     "title": "",
                     "fallback_text": text[:MAX_FALLBACK_CHARS],
                     "prefetched_text": None,
@@ -909,7 +1087,7 @@ def scan_single_telegram(channel, cutoff, seen_set):
 
         return {"ok": True, "channel": channel, "matched": matched, "skipped": skipped, "error": None}
     except Exception as e:
-        return {"ok": False, "channel": channel, "matched": [], "skipped": [], "error": type(e).__name__}
+        return {"ok": False, "channel": channel, "matched": [], "skipped": [], "error": f"{type(e).__name__}: {e}"}
 
 
 def fetch_telegram_matches(hours=LOOKBACK_HOURS, seen_set=None):
@@ -919,9 +1097,12 @@ def fetch_telegram_matches(hours=LOOKBACK_HOURS, seen_set=None):
 
     results = []
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
-        futures = [executor.submit(scan_single_telegram, ch, cutoff, seen_set) for ch in TELEGRAM_CHANNELS]
-        for f in as_completed(futures):
-            results.append(f.result())
+        futures = [
+            executor.submit(scan_single_telegram, ch, cutoff, seen_set)
+            for ch in TELEGRAM_CHANNELS
+        ]
+        for future in as_completed(futures):
+            results.append(future.result())
 
     matched = []
     skipped = []
@@ -939,30 +1120,25 @@ def fetch_telegram_matches(hours=LOOKBACK_HOURS, seen_set=None):
 
 
 def screen_news_with_gemini(client, filter_models, source, title, article_text, recent_items, exhausted_models):
-    recent_items = recent_items or []
-    dup_block = ""
-    if recent_items:
-        lines = [
-            f"{i}. [{item.get('source', '')}] {item.get('digest', '')}"
-            for i, item in enumerate(recent_items, 1)
-        ]
-        dup_block = f"""
-2. Կրկնության կանոն (DUPLICATE) — վերջին 48 ժամում արդեն ուղարկված նյութերի ցանկ․
+    if not recent_items:
+        return {"status": "new"}
+
+    lines = [
+        f"{i}. [{item.get('source', '')}] {item.get('digest', '')}"
+        for i, item in enumerate(recent_items, 1)
+    ]
+    prompt = f"""
+Ստուգիր՝ արդյոք ներքևում տրված իրանական լրատվական նյութը վերատպում կամ վերաշարադրանք է վերջին 48 ժամում արդեն ուղարկված նյութերից որևէ մեկի։
+
+Արդեն ուղարկված նյութերի ցանկ․
 {chr(10).join(lines)}
 
-- Համարիր DUPLICATE ՄԻԱՅՆ այն դեպքում, երբ սա վերևի ցանկի նյութերից մեկի վերատպումը կամ վերաշարադրանքն է (նույն խոսնակը/աղբյուրը, նույն հայտարարությունը կամ իրադարձությունը՝ առանց որևէ էական նոր փաստի)։
-- Եթե կա թեկուզ մեկ նոր փաստ, նոր մեջբերում, նոր թիվ, նոր ժամկետ, լրացուցիչ արձագանք կամ այլ պաշտոնյայի մեկնաբանություն, ապա սա կրկնություն ՉԷ․ պատասխանիր NEW։
+Շատ խիստ կանոններ.
+- Համարիր DUPLICATE ՄԻԱՅՆ այն դեպքում, երբ սա նույն խոսնակի/աղբյուրի նույն հայտարարությունը կամ նույն իրադարձությունն է՝ առանց որևէ էական նոր փաստի։
+- Եթե կա թեկուզ մեկ նոր փաստ, նոր մեջբերում, նոր թիվ, նոր ժամկետ, լրացուցիչ արձագանք կամ այլ պաշտոնյայի մեկնաբանություն, ապա պատասխանիր ՄԻԱՅՆ մեկ բառով՝ NEW։
 - Եթե կրկնություն է, պատասխանիր ՄԻԱՅՆ մեկ տողով՝
-DUPLICATE: <համարը> | <2-5 բառով նյութի էությունը հայերեն, առանց վրացատառերի>
-"""
-
-    prompt = f"""
-Ստուգիր ներքևում տրված վրացական լրատվական նյութը և որոշիր՝ արդյոք այն պետք է բաց թողնել (SKIP), արդյոք կրկնություն է (DUPLICATE), թե նոր կարևոր նյութ է (NEW)։
-
-1. Զտման կանոն (SKIP).
-- Եթե նյութը զուտ սպորտային է (ֆուտբոլ, ըմբշամարտ, շախմատ, մրցաշարեր), շոու-բիզնեսի/ժամանցի մասին է, կենցաղային/քրեական պատահար է՝ առանց միջպետական կամ սահմանային նշանակության, կամ Հայաստանը/Երևանը/հայերին հիշատակում է միայն պատահական կամ երկրորդական համատեքստում (առանց քաղաքական, դիվանագիտական, տնտեսական, տրանզիտային, էներգետիկ, սահմանային կամ անվտանգային կապի), ապա պատասխանիր ՄԻԱՅՆ մեկ բառով՝ SKIP։
-{dup_block}
-3. Եթե նյութը կարևոր է և կրկնություն չէ, պատասխանիր ՄԻԱՅՆ մեկ բառով՝ NEW։
+DUPLICATE: <համարը> | <2-5 բառով նյութի էությունը հայերեն>
+(օրինակ՝ DUPLICATE: 1 | Բորուջերդիի հայտարարությունը Զանգեզուրի մասին)
 - Ոչ մի այլ տեքստ կամ բացատրություն մի՛ գրիր։
 
 Աղբյուր՝ {source}
@@ -976,22 +1152,21 @@ DUPLICATE: <համարը> | <2-5 բառով նյութի էությունը հա
 
 def format_news_with_gemini(client, translate_models, source, title, article_text, exhausted_models):
     prompt = f"""
-Ներկայացրու ստորև տրված վրացական լրատվական կամ վերլուծական նյութը մաքուր, բնական հայերեն լրատվական ոճով։ Խուսափիր տառացի թարգմանությունից՝ օգտագործիր բնական դարձվածքներ և շարահյուսություն՝ միաժամանակ անփոփոխ պահելով բնագրի փաստական ճշգրտությունն ու բովանդակությունը։ Պաշտոնական կարճ լուրերի դեպքում ճշգրիտ թարգմանիր և սեղմ շարադրիր բոլոր կարևոր մասերը, իսկ ծավալուն հոդվածների ու հարցազրույցների դեպքում հստակ փոխանցիր կարևոր հատվածները։
+Ներկայացրու ստորև տրված իրանական լրատվական կամ վերլուծական նյութը մաքուր, բնական հայերեն լրատվական ոճով։ Պաշտոնական կարճ լուրերի դեպքում ճշգրիտ թարգմանիր և սեղմ շարադրիր բոլոր կարևոր մասերը, իսկ ծավալուն հոդվածների ու հարցազրույցների դեպքում պարտադիր չէ բառացի կամ ամբողջական թարգմանություն անել․ խնդիրը նյութի կարևոր հատվածների հստակ ու ճշգրիտ փոխանցումն է։
 
 Կանոններ.
-- Ամբողջ տեքստը, այդ թվում՝ բոլոր անձնանունները, տեղանունները, գերատեսչությունների ու լրատվամիջոցների անվանումները (օրինակ՝ «TV Պիրվելի», «Ճորոխ», «Լոճինի») գրիր ԲԱՑԱՌԱՊԵՍ հայատառ․ չօգտագործես ոչ մի վրացերեն տառ (ոչ ամբողջական բառ, ոչ էլ առանձին տառ հայերեն բառի ներսում), և հետևիր, որ բառերի արանքում բացատները չկորչեն։ Լատինատառ թող միայն միջազգային հապավումներն ու օտարալեզու ընկերությունների անունները (օր.՝ AfD, TV, TRIPP)։
 - Առանց քո սեփական վերլուծությունների, գնահատականների, «կարևորության մակարդակի», էմոջիների, markdown նշանների (** կամ ##) և ավելորդ ներածությունների։
 - Ուղիղ շարադրիր փաստերը՝ պահպանելով պաշտոնյաների անունները, պաշտոնները և առանցքային ուղիղ մեջբերումները («...»,- նշել է նա։)։
-- Հանիր երկրորդական դատողությունները, կրկնություններն ու դատարկ հուզական-քարոզչական պիտակները։ Անփոփոխ պահպանիր բոլոր բովանդակային պնդումները, առանցքային թվերը, տոկոսները, ժամկետները, ենթակառուցվածքների անունները (ճանապարհներ, երկաթուղի, նավահանգիստներ, կամուրջներ, անցակետեր, խողովակաշարեր), համաձայնագրերը, պաշտոնյաներին ուղղված կոչերն ու վերջնական եզրակացությունը։
+- Հանիր երկրորդական դատողությունները, կրկնություններն ու դատարկ քարոզչական-հուզական պիտակները։ Սակայն անփոփոխ պահպանիր բոլոր բովանդակային պնդումները, նախազգուշացումները, «կարմիր գծերը», առանցքային թվերը, տոկոսները, ժամկետները, ենթակառուցվածքների անունները (ճանապարհներ, կամուրջներ, կիլոմետրեր, անցակետեր), պաշտոնյաներին ուղղված կոչերն ու վերջնական եզրակացությունը։
 - Եթե նյութը վերատպված է այլ լրատվամիջոցից, առաջին նախադասությամբ նշիր բնօրինակ լրատվամիջոցն ու հեղինակին։
 - Մի՛ ավելացրու URL հղում պատասխանի մեջ (հղումը ավտոմատ ավելացվելու է տակից)։
 - Մի՛ հորինիր ոչ մի փաստ, որը չկա բնօրինակ տեքստում։
 
-Կառուցվածքը՝ ըստ նյութի տեսակի.
-- Եթե սա պաշտոնական լուր, հանդիպում կամ հայտարարություն է՝ գրիր սեղմ, հստակ պարբերություններով։
-- Եթե սա հարցազրույց է, փորձագիտական զրույց կամ պաշտոնյայի ծավալուն ելույթ՝ գրիր կապակցված պարբերություններով (առանց կետերի)՝ առանձնացնելով հիմնական դիրքորոշումները, զգուշացումները, քննադատությունն ու առաջարկները։
-- Եթե սա թեզիսային վերլուծական կամ հեղինակային հոդված է՝ առաջին նախադասությամբ նշիր լրատվամիջոցը, հեղինակին (եթե կա) և թեման, ապա գծիկներով (-) հստակ փոխանցիր կարևորագույն փաստարկներն ու եզրակացությունները (ամեն կետի սկզբում մի՛ կրկնիր «Հեղինակը նշում է» ձևակերպումը)։
-- Եթե հոդվածն ունի խառը կառուցվածք՝ հիմնական թեզերը տուր գծիկներով (-), իսկ կարևոր մեջբերումները, ամփոփ պատճառաբանություններն ու առաջարկները՝ առանձին կարճ պարբերություններով։
+Կառուցվածքը՝ ըստ նյութի տեսակի և տրամաբանության.
+- Եթե սա պաշտոնական լուր, հանդիպում կամ հայտարարություն է՝ գրիր սեղմ, հստակ պարբերություններով՝ ներառելով բոլոր կարևոր մասերը։
+- Եթե սա հարցազրույց է, փորձագիտական զրույց կամ պատգամավորի/պաշտոնյայի ծավալուն ելույթ՝ գրիր կապակցված պարբերություններով (առանց կետերի)՝ առանձնացնելով հիմնական դիրքորոշումները, զգուշացումները, քննադատությունն ու առաջարկները։
+- Եթե սա թեզիսային վերլուծական կամ հեղինակային հոդված է՝ առաջին նախադասությամբ նշիր լրատվամիջոցը, հեղինակին (եթե կա) և թեման, ապա գծիկներով (-) հստակ փոխանցիր կարևորագույն փաստարկներն ու եզրակացությունները (կետերի քանակն արհեստականորեն մի՛ սահմանափակիր, և ամեն կետի սկզբում մի՛ կրկնիր «Հեղինակը նշում է» ձևակերպումը)։
+- Եթե հոդվածն ունի խառը կառուցվածք՝ հիմնական թեզերը տուր գծիկներով (-), իսկ կարևոր մեջբերումները, ամփոփ պատճառաբանությունները, կոնկրետ առաջարկներն ու վերջնական կոչերը՝ առանձին կարճ պարբերություններով։
 
 Պատասխանի առաջին տողը.
 - Նյութի հիմնական տեքստից առաջ ամենաառաջին տողով գրիր մեկ կարճ նախադասություն հետևյալ ձևաչափով․
@@ -1004,9 +1179,7 @@ DIGEST: <խոսնակը կամ լրատվամիջոցը, գլխավոր փաստ
 {article_text}
 """
     raw = call_gemini_models(client, translate_models, prompt, exhausted_models)
-    if not raw:
-        return None
-    return parse_translation_result(clean_georgian_leaks(raw))
+    return parse_translation_result(raw)
 
 
 def send_telegram(text):
@@ -1036,6 +1209,7 @@ def send_telegram(text):
                 print(f"Telegram send error: {resp.status_code} {resp.text[:300]}")
                 ok = False
         except Exception as e:
+            # Տպում ենք միայն սխալի տեսակը, որ տոկեն պարունակող URL-ը չերևա լոգում
             print(f"Telegram request failed: {type(e).__name__}")
             ok = False
     return ok
@@ -1046,51 +1220,55 @@ if __name__ == "__main__":
     seen_list, seen_set = load_seen_urls()
     recent_list = load_recent_sent()
 
-    web_matches, web_skipped = fetch_web_matches(hours=LOOKBACK_HOURS, seen_set=seen_set)
+    rss_matches, rss_skipped = fetch_rss_and_html_matches(hours=LOOKBACK_HOURS, seen_set=seen_set)
     tg_matches, tg_skipped = fetch_telegram_matches(hours=LOOKBACK_HOURS, seen_set=seen_set)
 
-    for skipped in web_skipped + tg_skipped:
+    # Անհամապատասխան լուրերը նշում ենք որպես ստուգված՝ պահելով ժամանակագրական կարգը
+    for skipped in rss_skipped + tg_skipped:
         add_seen(skipped, seen_list, seen_set)
 
-    all_matches = []
-    seen_in_run = set()
-    for item in web_matches + tg_matches:
+    # Վերջնական դեդուպլիկացիա և դասավորում (ամենաթարմերն առաջինը)
+    unique_matches = []
+    seen_batch = set()
+    for item in rss_matches + tg_matches:
         key = item["seen_key"]
-        if key not in seen_in_run:
-            seen_in_run.add(key)
-            all_matches.append(item)
+        if key not in seen_batch:
+            seen_batch.add(key)
+            unique_matches.append(item)
 
-    all_matches.sort(key=lambda x: x.get("published_ts", 0.0), reverse=True)
+    unique_matches.sort(key=lambda x: x.get("published_ts", 0.0), reverse=True)
 
-    if not all_matches:
+    if not unique_matches:
         save_seen_urls(seen_list)
-        print(f"Վրացական աղբյուրներում բանալի բառերով նոր հրապարակումներ չկան։ ({time.time() - started:.1f} վրկ)")
+        print(f"Բանալի բառերով նոր հրապարակումներ չկան։ (տևեց {time.time() - started:.1f} վրկ)")
         raise SystemExit(0)
 
-    print(f"Գտնվել է բանալի բառերին համապատասխան {len(all_matches)} նոր նյութ։")
+    print(f"Գտնվել է բանալի բառերին համապատասխան {len(unique_matches)} նոր նյութ։")
     client = genai.Client(
         api_key=GEMINI_API_KEY,
         http_options=types.HttpOptions(
-            timeout=30000,
+            timeout=60000,
             retry_options=types.HttpRetryOptions(attempts=1),
         ),
     )
 
     exhausted_models = set()
     sent_count = 0
-    skipped_by_ai = 0
     dup_count = 0
-    for item in all_matches[:MAX_ARTICLES_PER_RUN]:
-        full_text = item.get("prefetched_text")
-        if not full_text:
-            if item["type"] == "web":
-                full_text, _ = fetch_article_text(
+    for item in unique_matches[:MAX_ARTICLES_PER_RUN]:
+        is_full_text = True
+        if item["type"] == "rss":
+            if item.get("prefetched_text"):
+                full_text = item["prefetched_text"]
+                is_full_text = item.get("is_full_text", True)
+            else:
+                full_text, is_full_text = fetch_article_text(
                     item["fetch_url"], fallback_text=item["fallback_text"]
                 )
-            else:
-                full_text = item["fallback_text"]
+        else:
+            full_text = item["fallback_text"]
 
-        # Փուլ 1․ արագ/մեծ լիմիտով զտիչ (SKIP և DUPLICATE ստուգում)
+        # Փուլ 1․ արագ/մեծ լիմիտով զտիչ (միայն DUPLICATE ստուգում)
         screened = screen_news_with_gemini(
             client,
             FILTER_MODELS,
@@ -1100,13 +1278,6 @@ if __name__ == "__main__":
             recent_list,
             exhausted_models,
         )
-
-        if screened["status"] == "skip":
-            print(f"AI SKIP: {item['source']} | {item['url']}")
-            add_seen(item["seen_key"], seen_list, seen_set)
-            save_seen_urls(seen_list)
-            skipped_by_ai += 1
-            continue
 
         if screened["status"] == "duplicate":
             dup_count += 1
@@ -1138,7 +1309,12 @@ if __name__ == "__main__":
         if not translated:
             continue
 
-        final_msg = f"{translated['text']}\n{item['url']}"
+        note = (
+            "\n(ծանուցում․ հոդվածի ամբողջական էջը չի բացվել, թարգմանված է միայն կարճ լիդը)"
+            if not is_full_text
+            else ""
+        )
+        final_msg = f"{translated['text']}{note}\n{item['url']}"
         if send_telegram(final_msg):
             add_seen(item["seen_key"], seen_list, seen_set)
             save_seen_urls(seen_list)
@@ -1157,6 +1333,6 @@ if __name__ == "__main__":
     save_seen_urls(seen_list)
     save_recent_sent(recent_list)
     print(
-        f"Ավարտվեց՝ ուղարկվեց {sent_count}, AI SKIP={skipped_by_ai}, կրկնություն={dup_count}, "
+        f"Ավարտվեց՝ ուղարկվեց {sent_count}, կրկնություն={dup_count}, "
         f"սպառված մոդելներ={sorted(exhausted_models)}, ընդամենը {time.time() - started:.1f} վրկ։"
     )
