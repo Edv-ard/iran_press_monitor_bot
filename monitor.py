@@ -282,6 +282,21 @@ SKIP_LINK_SUBSTRINGS = (
     "javascript:", "mailto:", "tel:",
 )
 
+ARTICLE_BODY_SELECTORS = (
+    "[itemprop='articleBody']",
+    "div.story",
+    "div.item-body",
+    "div.item-text",
+    "div.news-body",
+    "div.news-text",
+    "div.news_text",
+    "div.article-body",
+    "div.body",
+    "div.post-content",
+    "div.entry-content",
+    "div.content-text",
+)
+
 _thread_local = threading.local()
 
 
@@ -576,29 +591,72 @@ def parse_translation_result(raw_text):
     return {"text": text, "digest": fallback_digest}
 
 
+def extract_best_article_text(html_bytes):
+    soup = BeautifulSoup(html_bytes, "html.parser")
+    for tag in soup(["script", "style", "noscript", "nav", "header", "footer", "aside", "form", "iframe"]):
+        tag.decompose()
+
+    candidates = []
+
+    def collect_from(node):
+        if not node:
+            return
+        paragraphs = [
+            p.get_text(" ", strip=True)
+            for p in node.find_all("p")
+            if len(p.get_text(" ", strip=True)) > 20
+        ]
+        text = "\n".join(paragraphs).strip()
+        if len(text) < 150:
+            # Որոշ իրանական կայքերում տեքստը <p>-ի փոխարեն լինում է <div>/<br>-երի մեջ
+            raw_lines = [
+                line.strip()
+                for line in node.get_text("\n", strip=True).splitlines()
+                if len(line.strip()) > 25
+            ]
+            alt_text = "\n".join(raw_lines).strip()
+            if len(alt_text) > len(text):
+                text = alt_text
+        if text:
+            candidates.append(text)
+
+    for sel in ARTICLE_BODY_SELECTORS:
+        for node in soup.select(sel):
+            collect_from(node)
+
+    if not candidates or max(len(c) for c in candidates) < 250:
+        for node in soup.find_all(["article", "main"]):
+            collect_from(node)
+
+    if not candidates or max(len(c) for c in candidates) < 250:
+        all_p = [
+            p.get_text(" ", strip=True)
+            for p in soup.find_all("p")
+            if len(p.get_text(" ", strip=True)) > 25
+        ]
+        if all_p:
+            candidates.append("\n".join(all_p).strip())
+
+    if not candidates:
+        return ""
+    return max(candidates, key=len)
+
+
 def fetch_article_text(url, fallback_text=""):
     fallback_trimmed = fallback_text[:MAX_FALLBACK_CHARS]
     try:
         resp = smart_get(url, timeout=REQUEST_TIMEOUT)
         if resp.status_code != 200:
-            return fallback_trimmed
-        soup = BeautifulSoup(resp.content, "html.parser")
-        for tag in soup(["script", "style", "nav", "header", "footer", "aside", "form"]):
-            tag.decompose()
-
-        container = soup.find("article") or soup
-        paragraphs = [
-            p.get_text(" ", strip=True)
-            for p in container.find_all("p")
-            if len(p.get_text(" ", strip=True)) > 25
-        ]
-        full_text = "\n".join(paragraphs).strip()
+            print(f"Article HTTP {resp.status_code} (fallback to RSS): {url}")
+            return fallback_trimmed, False
+        full_text = extract_best_article_text(resp.content)
         if len(full_text) >= 150:
-            return full_text[:MAX_ARTICLE_CHARS]
-        return fallback_trimmed
+            return full_text[:MAX_ARTICLE_CHARS], True
+        print(f"Article body too short ({len(full_text)} chars, fallback to RSS): {url}")
+        return fallback_trimmed, False
     except Exception as e:
-        print(f"Error fetching full article {url}: {type(e).__name__}: {e}")
-        return fallback_trimmed
+        print(f"Error fetching full article (fallback to RSS) {url}: {type(e).__name__}: {e}")
+        return fallback_trimmed, False
 
 
 def scan_single_rss(source, urls, cutoff, now_utc, seen_set):
@@ -831,9 +889,10 @@ def select_round_robin_candidates(candidates_by_outlet, max_total, max_per_outle
 
 
 def check_secondary_item(item):
-    full_text = fetch_article_text(item["fetch_url"], fallback_text=item["fallback_text"])
+    full_text, is_full = fetch_article_text(item["fetch_url"], fallback_text=item["fallback_text"])
     if matches_keywords(full_text):
         item["prefetched_text"] = full_text
+        item["is_full_text"] = is_full
         return True, item
     return False, item
 
@@ -1186,10 +1245,15 @@ if __name__ == "__main__":
     sent_count = 0
     dup_count = 0
     for item in unique_matches[:MAX_ARTICLES_PER_RUN]:
+        is_full_text = True
         if item["type"] == "rss":
-            full_text = item.get("prefetched_text") or fetch_article_text(
-                item["fetch_url"], fallback_text=item["fallback_text"]
-            )
+            if item.get("prefetched_text"):
+                full_text = item["prefetched_text"]
+                is_full_text = item.get("is_full_text", True)
+            else:
+                full_text, is_full_text = fetch_article_text(
+                    item["fetch_url"], fallback_text=item["fallback_text"]
+                )
         else:
             full_text = item["fallback_text"]
 
@@ -1234,7 +1298,12 @@ if __name__ == "__main__":
         if not translated:
             continue
 
-        final_msg = f"{translated['text']}\n{item['url']}"
+        note = (
+            "\n(ծանուցում․ հոդվածի ամբողջական էջը չի բացվել, թարգմանված է միայն կարճ լիդը)"
+            if not is_full_text
+            else ""
+        )
+        final_msg = f"{translated['text']}{note}\n{item['url']}"
         if send_telegram(final_msg):
             add_seen(item["seen_key"], seen_list, seen_set)
             save_seen_urls(seen_list)
