@@ -122,6 +122,7 @@ SECONDARY_PATTERNS = [
     r"გაზსადენ",
     r"საბაჟო",
     r"კასპიის",
+    r"მეზობელი",
 ]
 
 PRIMARY_REGEX = re.compile("|".join(PRIMARY_PATTERNS))
