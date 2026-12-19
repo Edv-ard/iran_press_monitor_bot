@@ -8,7 +8,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
-from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote_plus, unquote, urlencode, urljoin, urlsplit, urlunsplit
 
 import feedparser
 import requests
@@ -38,6 +38,9 @@ SEND_DUPLICATE_NOTICE = True   # False = լուռ բաց թողնել, True = ո
 
 REQUEST_TIMEOUT = (6, 10)  # (connect timeout, read timeout)
 MAX_WORKERS = 6            # Բալանսավորված զուգահեռություն՝ արագ աշխատանք առանց կայքերի WAF-ը գրգռելու
+
+# Google News RSS պահեստային սկաներ՝ GitHub-ից timeout տվող իրանական կայքերի համար
+ENABLE_GOOGLE_NEWS_FALLBACK = True
 
 # Երկրորդ փուլի ստուգում (եթե վերնագրում/լիդում հիմնական բառերը չկան, բայց կան SECONDARY_KEYWORDS՝
 # բացում է հոդվածն ու ներսում փնտրում KEYWORDS-ը)։ Անջատելու համար դարձրու False։
@@ -126,8 +129,8 @@ SECONDARY_KEYWORDS_WORD_BOUNDARY = [
     "ارس",
 ]
 
-# Բոլոր 26 իրանական լրատվականների օպտիմալացված RSS ցանկը (42 հոսք՝ առանց ավելորդ կրկնությունների)։
-# Եթե արժեքը ցուցակ է (list), առաջին հղումը ձախողվելու դեպքում ավտոմատ փորձում է հաջորդը։
+# Գործող 16 իրանական լրատվականների օպտիմալացված RSS ցանկը (31 հոսք)։
+# Չաշխատող/timeout տվող կայքերը տեղափոխված են HTML_PAGES, GOOGLE_NEWS_SITES և TELEGRAM_CHANNELS բաժիններ։
 RSS_FEEDS = {
     # 1. Mehr News — 3 թեմատիկ + ընդհանուր
     "Mehr (ایران در جهان)": "https://www.mehrnews.com/rss/tp/72",
@@ -153,36 +156,18 @@ RSS_FEEDS = {
     "Tasnim (بین الملل)": "https://www.tasnimnews.ir/fa/rss/feed/0/7/8/rss",
     "Tasnim": "https://www.tasnimnews.ir/fa/rss/feed/0/8/0/rss",
 
-    # 5. Կովկասյան/Եվրասիական կամ արտաքին քաղաքական առանձին հոսք ունեցող կայքեր
+    # 5. Կովկասյան/Եվրասիական առանձին հոսք ունեցող կայքեր
     "Khabar Online (آسیای میانه و قفقاز)": "https://www.khabaronline.ir/rss/tp/61",
     "Khabar Online": "https://www.khabaronline.ir/rss",
 
     "Hamshahri Online (روسیه و قفقاز)": "https://www.hamshahrionline.ir/rss/tp/59",
     "Hamshahri Online": "https://www.hamshahrionline.ir/rss",
 
-    "YJC (اوراسیا)": "https://yjc.ir/fa/rss/9/250",
-    "YJC": [
-        "https://yjc.ir/fa/rss/allnews",
-        "https://www.yjc.ir/fa/rss/allnews",
-    ],
-
-    "Asriran (سیاست خارجی)": "https://www.asriran.com/fa/rss/1/2",
-    "Asriran": "https://www.asriran.com/fa/rss/allnews",
-
-    # 6. Այլ պաշտոնական, վերլուծական և տնտեսական լրատվամիջոցներ (ընդհանուր հոսք + պահեստային URL)
-    "Fars News": [
-        "https://farsnews.ir/rss",
-        "https://www.farsnews.ir/rss",
-    ],
+    # 6. Այլ պաշտոնական, վերլուծական և տնտեսական լրատվամիջոցներ
     "ILNA": [
         "https://www.ilna.ir/rss",
         "https://www.ilna.ir/fa/rss",
     ],
-    "IRIB News": [
-        "https://www.irib-news.ir/fa/rss/allnews",
-        "https://www.iribnews.ir/fa/rss/allnews",
-    ],
-    "SNN": "https://snn.ir/fa/rss/allnews",
     "Nour News": [
         "https://nournews.ir/feeds/",
         "https://nournews.ir/fa/rss",
@@ -190,11 +175,6 @@ RSS_FEEDS = {
     "Tabnak": [
         "https://www.tabnak.ir/fa/rss/allnews",
         "https://tabnak.ir/fa/rss/allnews",
-    ],
-    "Entekhab": "https://www.entekhab.ir/fa/rss/allnews",
-    "Alef": [
-        "https://www.alef.ir/rss/latest/all.xml",
-        "https://www.alef.ir/rss/latest.xml",
     ],
     "Mashregh News": "https://www.mashreghnews.ir/rss",
     "Etemad Online": [
@@ -213,16 +193,8 @@ RSS_FEEDS = {
         "https://www.eghtesadnews.com/feeds/",
         "https://www.eghtesadnews.com/fa/feeds/",
     ],
-    "Eghtesad Online": [
-        "https://www.eghtesadonline.com/fa/updates/allnews",
-        "https://www.eghtesadonline.com/fa/feeds/",
-    ],
 
-    # 7. Վերլուծական կենտրոններ և կովկասյան ուղղվածության հարթակներ
-    "IRAS": [
-        "https://www.iras.ir/feed/",
-        "https://iras.ir/feed/",
-    ],
+    # 7. Վերլուծական և կովկասյան ուղղվածության հարթակներ
     "Qafqaz": [
         "https://qafqaz.ir/fa/feed/",
         "https://qafqaz.ir/feed/",
@@ -231,21 +203,47 @@ RSS_FEEDS = {
         "https://azariha.org/feed/",
         "https://www.azariha.org/feed/",
     ],
-    "Iranian Diplomacy": [
-        "http://www.irdiplomacy.ir/fa/rss/allnews",
-        "https://www.irdiplomacy.ir/fa/rss/allnews",
-    ],
 }
 
-# Թեթև HTML պահեստային սկաներ միայն Iranian Diplomacy-ի համար (միանում է միայն եթե նրա RSS-ը ձախողվի)
-HTML_FALLBACK_PAGES = [
+# Ուղիղ HTML սկաներ այն կայքերի համար, որոնց դոմենը հասանելի է, բայց RSS-ը փակ է կամ դատարկ։
+# Եթե HTML էջը ձախողվի, ավտոմատ կանցնի Google News RSS-ին։
+HTML_PAGES = [
     {
         "source": "Iranian Diplomacy (HTML)",
         "outlet": "Iranian Diplomacy",
+        "domain": "irdiplomacy.ir",
         "urls": ["http://www.irdiplomacy.ir/", "https://www.irdiplomacy.ir/"],
         "max_links": 40,
+        "require_digit": True,
+    },
+    {
+        "source": "Fars News (HTML)",
+        "outlet": "Fars News",
+        "domain": "farsnews.ir",
+        "urls": ["https://farsnews.ir/", "https://www.farsnews.ir/"],
+        "max_links": 50,
+        "require_digit": True,
+    },
+    {
+        "source": "IRAS (HTML)",
+        "outlet": "IRAS",
+        "domain": "iras.ir",
+        "urls": ["https://www.iras.ir/", "https://iras.ir/"],
+        "max_links": 40,
+        "require_digit": False,
     },
 ]
+
+# GitHub Actions-ի IP-ից timeout տվող իրանական կայքեր՝ Google News RSS-ով լրացուցիչ ապահովագրության համար
+GOOGLE_NEWS_SITES = {
+    "YJC": "yjc.ir",
+    "Asriran": "asriran.com",
+    "IRIB News": "iribnews.ir",
+    "SNN": "snn.ir",
+    "Entekhab": "entekhab.ir",
+    "Alef": "alef.ir",
+    "Eghtesad Online": "eghtesadonline.com",
+}
 
 # Հանրային իրանական տելեգրամյան ալիքների username-ները (առանց @-ի)
 TELEGRAM_CHANNELS = [
@@ -269,6 +267,11 @@ TELEGRAM_CHANNELS = [
     "EtemadOnline",
     "ilnair",
     "IR_Azariha",
+    # Timeout տվող RSS-ների փոխարինում պաշտոնական Telegram ալիքներով
+    "MyAsriran",
+    "entekhab_ir",
+    "alef_news",
+    "eghtesadonline",
 ]
 
 HOST_ALIASES = {
@@ -278,9 +281,9 @@ HOST_ALIASES = {
 
 SKIP_LINK_SUBSTRINGS = (
     "/rss", "/feed", "/login", "/register", "/auth", "/search",
-    "/archive", "/tag/", "/tags/", "/author/", "/category/",
-    "/contact", "/about", "/privacy", "/ads", "/print/",
-    "javascript:", "mailto:", "tel:",
+    "/archive", "/tag/", "/tags/", "/hashtag/", "/author/", "/category/",
+    "/contact", "/about", "/privacy", "/ads", "/print/", "/page/",
+    "/wp-", "javascript:", "mailto:", "tel:",
 )
 
 ARTICLE_BODY_SELECTORS = (
@@ -655,6 +658,8 @@ def extract_best_article_text(html_bytes):
 
 def fetch_article_text(url, fallback_text=""):
     fallback_trimmed = fallback_text[:MAX_FALLBACK_CHARS]
+    if "news.google.com" in urlsplit(url).netloc.lower():
+        return fallback_trimmed, False
     try:
         resp = smart_get(url, timeout=REQUEST_TIMEOUT)
         if resp.status_code != 200:
@@ -759,7 +764,7 @@ def scan_single_rss(source, urls, cutoff, now_utc, seen_set):
     }
 
 
-def extract_html_links(html_bytes, base_url, max_links=40):
+def extract_html_links(html_bytes, base_url, max_links=40, require_digit=True):
     soup = BeautifulSoup(html_bytes, "html.parser")
     base_host = urlsplit(base_url).netloc.lower().removeprefix("www.")
     base_host = HOST_ALIASES.get(base_host, base_host)
@@ -784,8 +789,15 @@ def extract_html_links(html_bytes, base_url, max_links=40):
         if host != base_host:
             continue
         path = unquote(parts.path).strip("/")
-        if not path or len(path) < 6 or not re.search(r"\d", path):
+        if not path or len(path) < 6:
             continue
+        if require_digit:
+            if not re.search(r"\d", path):
+                continue
+        else:
+            # Պարսկերեն slug-ով URL-ների համար (օր.՝ iras.ir)՝ բացառում ենք կարճ բաժինների հղումները
+            if len(path) < 12 and "-" not in path:
+                continue
 
         title = " ".join(a.get_text(" ", strip=True).split())
         if len(title) < 18:
@@ -806,6 +818,7 @@ def scan_single_html_page(page_cfg, seen_set):
     source = page_cfg["source"]
     outlet = page_cfg["outlet"]
     max_links = page_cfg.get("max_links", 40)
+    require_digit = page_cfg.get("require_digit", True)
     last_error = None
 
     for url in page_cfg["urls"]:
@@ -815,7 +828,9 @@ def scan_single_html_page(page_cfg, seen_set):
                 last_error = f"HTTP {resp.status_code} ({url})"
                 continue
 
-            links = extract_html_links(resp.content, resp.url, max_links=max_links)
+            links = extract_html_links(
+                resp.content, resp.url, max_links=max_links, require_digit=require_digit
+            )
             if not links:
                 last_error = f"0 article links ({url})"
                 continue
@@ -850,6 +865,7 @@ def scan_single_html_page(page_cfg, seen_set):
                 "ok": True,
                 "source": source,
                 "outlet": outlet,
+                "domain": page_cfg.get("domain", ""),
                 "total": len(links),
                 "fresh": len(primary_matches) + len(secondary_candidates) + len(skipped_keys),
                 "primary": primary_matches,
@@ -864,6 +880,7 @@ def scan_single_html_page(page_cfg, seen_set):
         "ok": False,
         "source": source,
         "outlet": outlet,
+        "domain": page_cfg.get("domain", ""),
         "total": 0,
         "fresh": 0,
         "primary": [],
@@ -871,6 +888,89 @@ def scan_single_html_page(page_cfg, seen_set):
         "skipped": [],
         "error": last_error or "Unknown error",
     }
+
+
+def scan_google_news_site(outlet, domain, cutoff, now_utc, seen_set):
+    source = f"{outlet} (via Google News)"
+    query = quote_plus(f"site:{domain} when:1d")
+    gnews_url = f"https://news.google.com/rss/search?q={query}&hl=fa&gl=IR&ceid=IR:fa"
+    try:
+        resp = smart_get(gnews_url, timeout=REQUEST_TIMEOUT)
+        if resp.status_code != 200:
+            return {
+                "ok": False,
+                "source": source,
+                "outlet": outlet,
+                "total": 0,
+                "fresh": 0,
+                "primary": [],
+                "secondary": [],
+                "skipped": [],
+                "error": f"HTTP {resp.status_code}",
+            }
+
+        feed = parse_feed_bytes(resp.content)
+        primary_matches = []
+        skipped_keys = []
+        fresh_count = 0
+
+        for entry in feed.entries[:30]:
+            raw_link = (entry.get("link") or "").strip()
+            if not raw_link:
+                continue
+            seen_key = normalize_url(raw_link)
+            if not seen_key or seen_key in seen_set:
+                continue
+
+            published = parse_entry_time(entry, now_utc=now_utc)
+            if published and published < cutoff:
+                continue
+
+            fresh_count += 1
+            title = clean_html(entry.get("title", ""))
+            summary = clean_html(entry.get("summary", "") or entry.get("description", ""))
+            combined = f"{title}\n{summary}".strip()
+
+            if matches_keywords(combined):
+                primary_matches.append({
+                    "type": "rss",
+                    "source": source,
+                    "outlet": outlet,
+                    "title": title,
+                    "fallback_text": combined[:MAX_FALLBACK_CHARS],
+                    "prefetched_text": combined[:MAX_FALLBACK_CHARS],
+                    "is_full_text": False,
+                    "url": display_url(raw_link),
+                    "fetch_url": raw_link,
+                    "seen_key": seen_key,
+                    "published_ts": published.timestamp() if published else 0.0,
+                })
+            else:
+                skipped_keys.append(seen_key)
+
+        return {
+            "ok": True,
+            "source": source,
+            "outlet": outlet,
+            "total": len(feed.entries),
+            "fresh": fresh_count,
+            "primary": primary_matches,
+            "secondary": [],
+            "skipped": skipped_keys,
+            "error": None,
+        }
+    except Exception as e:
+        return {
+            "ok": False,
+            "source": source,
+            "outlet": outlet,
+            "total": 0,
+            "fresh": 0,
+            "primary": [],
+            "secondary": [],
+            "skipped": [],
+            "error": f"{type(e).__name__}: {e}",
+        }
 
 
 def select_round_robin_candidates(candidates_by_outlet, max_total, max_per_outlet):
@@ -915,23 +1015,26 @@ def fetch_rss_and_html_matches(hours=LOOKBACK_HOURS, seen_set=None):
     cutoff = now_utc - timedelta(hours=hours)
 
     rss_results = []
+    html_results = []
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
-        futures = [
+        rss_futures = [
             executor.submit(scan_single_rss, source, urls, cutoff, now_utc, seen_set)
             for source, urls in RSS_FEEDS.items()
         ]
-        for future in as_completed(futures):
+        html_futures = [
+            executor.submit(scan_single_html_page, cfg, seen_set)
+            for cfg in HTML_PAGES
+        ]
+        for future in as_completed(rss_futures):
             rss_results.append(future.result())
+        for future in as_completed(html_futures):
+            html_results.append(future.result())
 
     order_map = {name: i for i, name in enumerate(RSS_FEEDS.keys())}
     rss_results.sort(key=lambda r: order_map.get(r["source"], 999))
 
-    outlet_rss_ok = defaultdict(bool)
-    outlet_names_all = {get_outlet_name(name) for name in RSS_FEEDS.keys()}
-
     for res in rss_results:
         if res["ok"]:
-            outlet_rss_ok[res["outlet"]] = True
             print(
                 f"RSS OK {res['source']}: entries={res['total']}, "
                 f"fresh={res['fresh']}, pri={len(res['primary'])}, sec={len(res['secondary'])}"
@@ -939,23 +1042,36 @@ def fetch_rss_and_html_matches(hours=LOOKBACK_HOURS, seen_set=None):
         else:
             print(f"RSS FAIL {res['source']}: {res['error']}")
 
-    html_targets = [
-        cfg for cfg in HTML_FALLBACK_PAGES
-        if not outlet_rss_ok.get(cfg["outlet"], False)
-    ]
+    gnews_targets = dict(GOOGLE_NEWS_SITES) if ENABLE_GOOGLE_NEWS_FALLBACK else {}
+    for res in html_results:
+        if res["ok"]:
+            print(
+                f"HTML OK {res['source']}: links={res['total']}, "
+                f"fresh={res['fresh']}, pri={len(res['primary'])}, sec={len(res['secondary'])}"
+            )
+        else:
+            print(f"HTML FAIL {res['source']}: {res['error']}")
+            if ENABLE_GOOGLE_NEWS_FALLBACK and res.get("domain"):
+                gnews_targets[res["outlet"]] = res["domain"]
 
-    html_results = []
-    if html_targets:
-        for cfg in html_targets:
-            res = scan_single_html_page(cfg, seen_set)
-            html_results.append(res)
+    gnews_results = []
+    if gnews_targets:
+        with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+            gnews_futures = [
+                executor.submit(scan_google_news_site, outlet, domain, cutoff, now_utc, seen_set)
+                for outlet, domain in gnews_targets.items()
+            ]
+            for future in as_completed(gnews_futures):
+                gnews_results.append(future.result())
+
+        for res in sorted(gnews_results, key=lambda r: r["outlet"]):
             if res["ok"]:
                 print(
-                    f"HTML OK {res['source']}: links={res['total']}, "
-                    f"fresh={res['fresh']}, pri={len(res['primary'])}, sec={len(res['secondary'])}"
+                    f"GNews OK {res['source']}: entries={res['total']}, "
+                    f"fresh={res['fresh']}, pri={len(res['primary'])}"
                 )
             else:
-                print(f"HTML FAIL {res['source']}: {res['error']}")
+                print(f"GNews FAIL {res['source']}: {res['error']}")
 
     matched = []
     skipped_keys = []
@@ -963,7 +1079,7 @@ def fetch_rss_and_html_matches(hours=LOOKBACK_HOURS, seen_set=None):
     secondary_by_outlet = defaultdict(list)
     seen_secondary_keys = set()
 
-    for res in rss_results + html_results:
+    for res in rss_results + html_results + gnews_results:
         for item in res["primary"]:
             key = item["seen_key"]
             if key not in batch_keys:
@@ -1006,13 +1122,20 @@ def fetch_rss_and_html_matches(hours=LOOKBACK_HOURS, seen_set=None):
         if k not in matched_keys and (k not in seen_secondary_keys or k in batch_keys)
     ]
 
+    outlet_names_all = (
+        {get_outlet_name(name) for name in RSS_FEEDS.keys()}
+        | {cfg["outlet"] for cfg in HTML_PAGES}
+        | set(gnews_targets.keys())
+    )
     ok_outlets = sorted(
-        {r["outlet"] for r in rss_results if r["ok"]} | {r["outlet"] for r in html_results if r["ok"]}
+        {r["outlet"] for r in rss_results if r["ok"]}
+        | {r["outlet"] for r in html_results if r["ok"]}
+        | {r["outlet"] for r in gnews_results if r["ok"]}
     )
     failed_outlets = sorted(outlet_names_all - set(ok_outlets))
 
     print(
-        f"RSS/HTML summary: outlets_ok={len(ok_outlets)}/{len(outlet_names_all)}, "
+        f"RSS/HTML/GNews summary: outlets_ok={len(ok_outlets)}/{len(outlet_names_all)}, "
         f"matched={len(matched)} (sec_hits={secondary_hits}), "
         f"sec_checked={len(selected_secondary)}/{MAX_SECONDARY_FETCHES}, "
         f"sec_deferred={deferred_secondary}"
