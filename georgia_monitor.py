@@ -133,27 +133,31 @@ RSS_FEEDS = {
     "Batumelebi": "https://batumelebi.ge/feed/",
 }
 
-# Վրացական լրատվական և պաշտոնական կայքեր (ուղիղ HTML ընթերցում + Google News RSS fallback)
+# Գործող ուղիղ HTML կայքեր (խափանման դեպքում ավտոմատ կանցնեն Google News RSS-ին)
 HTML_SOURCES = {
-    "1TV.ge": "https://1tv.ge/",
     "Imedinews": "https://imedinews.ge/ge/",
     "Formula News": "https://formulanews.ge/",
-    "BM.ge": "https://bm.ge/",
-    "BPN.ge": "https://www.bpn.ge/",
     "On.ge": "https://on.ge/",
-    "Tabula": "https://tabula.ge/ge",
-    "TV Pirveli": "https://tvpirveli.ge/ka/",
-    "Kviris Palitra": "https://kvirispalitra.ge/",
     "Kvira.ge": "https://kvira.ge/",
     "Ajara TV": "https://ajaratv.ge/",
     "News.ge": "https://news.ge/",
-    "GFSIS": "https://gfsis.org/category/%E1%83%9E%E1%83%A3%E1%83%91%E1%83%9A%E1%83%98%E1%83%99%E1%83%90%E1%83%AA%E1%83%98%E1%83%94%E1%83%91%E1%83%98/",
-    "Gov.ge": "https://www.gov.ge/index.php?lang_id=geo&sec_id=291",
-    "President.ge": "https://president.ge/",
-    "Parliament.ge": "https://parliament.ge/",
     "MFA.gov.ge": "https://mfa.gov.ge/news",
-    "MOD.gov.ge": "https://mod.gov.ge/ge",
     "Police.ge": "https://police.ge/news",
+}
+
+# HTML-ից մշտապես 403 / JS / ConnectTimeout տվող կայքեր՝ ուղիղ Google News RSS-ով (առանց ավելորդ սպասելու)։
+# TV Pirveli-ն արդեն ծածկված է Telegram @tvPirveli_ge ալիքով։
+GOOGLE_NEWS_SITES = {
+    "1TV.ge": "1tv.ge",
+    "BM.ge": "bm.ge",
+    "BPN.ge": "bpn.ge",
+    "Tabula": "tabula.ge",
+    "Kviris Palitra": "kvirispalitra.ge",
+    "GFSIS": "gfsis.org",
+    "Gov.ge": "gov.ge",
+    "President.ge": "president.ge",
+    "Parliament.ge": "parliament.ge",
+    "MOD.gov.ge": "mod.gov.ge",
 }
 
 # Հաստատված հանրային վրացալեզու Telegram ալիքներ (առանց @-ի)
@@ -203,6 +207,22 @@ SKIP_PATH_PARTS = (
     ".mp4",
     ".mp3",
     ".zip",
+)
+
+ARTICLE_BODY_SELECTORS = (
+    "[itemprop='articleBody']",
+    "div.article-body",
+    "div.article-content",
+    "div.article-text",
+    "div.entry-content",
+    "div.post-content",
+    "div.news-content",
+    "div.news-text",
+    "div.news-body",
+    "div.text-content",
+    "div.story-body",
+    "div.detail-text",
+    "div.content-text",
 )
 
 GEORGIAN_TO_ARMENIAN = {
@@ -331,6 +351,8 @@ def clean_html(raw_html):
 
 
 def normalize_host(url):
+    if "://" not in url:
+        return url.lower().removeprefix("www.").strip("/")
     return urlparse(url).netloc.lower().removeprefix("www.")
 
 
@@ -507,32 +529,73 @@ def parse_translation_result(raw_text):
     return {"text": text, "digest": fallback_digest}
 
 
+def extract_best_article_text(html_bytes):
+    soup = BeautifulSoup(html_bytes, "html.parser")
+    for tag in soup(["script", "style", "noscript", "nav", "header", "footer", "aside", "form", "iframe"]):
+        tag.decompose()
+
+    candidates = []
+
+    def collect_from(node):
+        if not node:
+            return
+        paragraphs = [
+            p.get_text(" ", strip=True)
+            for p in node.find_all("p")
+            if len(p.get_text(" ", strip=True)) > 20
+        ]
+        text = "\n".join(paragraphs).strip()
+        if len(text) < 120:
+            raw_lines = [
+                line.strip()
+                for line in node.get_text("\n", strip=True).splitlines()
+                if len(line.strip()) > 25
+            ]
+            alt_text = "\n".join(raw_lines).strip()
+            if len(alt_text) > len(text):
+                text = alt_text
+        if text:
+            candidates.append(text)
+
+    for sel in ARTICLE_BODY_SELECTORS:
+        for node in soup.select(sel):
+            collect_from(node)
+
+    if not candidates or max(len(c) for c in candidates) < 200:
+        for node in soup.find_all(["article", "main"]):
+            collect_from(node)
+
+    if not candidates or max(len(c) for c in candidates) < 200:
+        all_p = [
+            p.get_text(" ", strip=True)
+            for p in soup.find_all("p")
+            if len(p.get_text(" ", strip=True)) > 25
+        ]
+        if all_p:
+            candidates.append("\n".join(all_p).strip())
+
+    if not candidates:
+        return ""
+    return max(candidates, key=len)
+
+
 def fetch_article_text(url, fallback_text=""):
     fallback_trimmed = fallback_text[:MAX_FALLBACK_CHARS]
     if "news.google.com" in urlparse(url).netloc.lower():
-        return fallback_trimmed, True
+        return fallback_trimmed, True, False
     try:
         resp = smart_get(url, timeout=REQUEST_TIMEOUT)
         if resp.status_code != 200:
-            print(f"Article HTTP {resp.status_code}: {url}")
-            return fallback_trimmed, False
-        soup = BeautifulSoup(resp.content, "html.parser")
-        for tag in soup(["script", "style", "noscript", "nav", "header", "footer", "aside", "form"]):
-            tag.decompose()
-
-        container = soup.find("article") or soup.find("main") or soup
-        paragraphs = [
-            p.get_text(" ", strip=True)
-            for p in container.find_all("p")
-            if len(p.get_text(" ", strip=True)) > 25
-        ]
-        full_text = "\n".join(paragraphs).strip()
-        if len(full_text) >= 80:
-            return full_text[:MAX_ARTICLE_CHARS], True
-        return fallback_trimmed, True
+            print(f"Article HTTP {resp.status_code} (fallback to lead): {url}")
+            return fallback_trimmed, False, False
+        full_text = extract_best_article_text(resp.content)
+        if len(full_text) >= 100:
+            return full_text[:MAX_ARTICLE_CHARS], True, True
+        print(f"Article body too short ({len(full_text)} chars, fallback to lead): {url}")
+        return fallback_trimmed, True, False
     except Exception as e:
-        print(f"Error fetching full article {url}: {type(e).__name__}")
-        return fallback_trimmed, False
+        print(f"Error fetching full article (fallback to lead) {url}: {type(e).__name__}")
+        return fallback_trimmed, False, False
 
 
 def scan_single_rss(source, url, cutoff, seen_set):
@@ -589,21 +652,23 @@ def scan_single_rss(source, url, cutoff, seen_set):
         return {"ok": False, "source": source, "primary": [], "secondary": [], "skipped": [], "error": type(e).__name__}
 
 
-def fetch_google_news_rss_fallback(source, site_url, seen_set):
-    domain = normalize_host(site_url)
+def fetch_google_news_rss_fallback(source, site_url_or_domain, seen_set):
+    domain = normalize_host(site_url_or_domain)
     if not domain:
-        return {"ok": False, "source": f"{source} (GNews)", "primary": [], "secondary": [], "skipped": [], "error": "no domain"}
-    query = quote_plus(f"site:{domain} when:1d")
+        return {"ok": False, "source": f"{source} (GNews)", "total": 0, "fresh": 0, "primary": [], "secondary": [], "skipped": [], "error": "no domain"}
+    # Առանց when:1d-ի՝ վրացալեզու կայքերի վրա դատարկ պատասխաններից խուսափելու համար (ժամանակային զտումը կոդն ինքն է անում)
+    query = quote_plus(f"site:{domain}")
     gnews_url = f"https://news.google.com/rss/search?q={query}&hl=ka&gl=GE&ceid=GE:ka"
     cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
     primary = []
     skipped = []
+    fresh_count = 0
     try:
         resp = smart_get(gnews_url, timeout=REQUEST_TIMEOUT)
         if resp.status_code != 200:
-            return {"ok": False, "source": f"{source} (GNews)", "primary": [], "secondary": [], "skipped": [], "error": f"HTTP {resp.status_code}"}
+            return {"ok": False, "source": f"{source} (GNews)", "total": 0, "fresh": 0, "primary": [], "secondary": [], "skipped": [], "error": f"HTTP {resp.status_code}"}
         feed = feedparser.parse(resp.content)
-        for entry in feed.entries[:30]:
+        for entry in feed.entries[:50]:
             raw_link = (entry.get("link") or "").strip()
             if not raw_link:
                 continue
@@ -616,6 +681,7 @@ def fetch_google_news_rss_fallback(source, site_url, seen_set):
                 published = datetime.fromtimestamp(calendar.timegm(parsed_time), tz=timezone.utc)
                 if published < cutoff:
                     continue
+            fresh_count += 1
             title = clean_html(entry.get("title", ""))
             summary = clean_html(entry.get("summary", "") or entry.get("description", ""))
             combined = f"{title}\n{summary}".strip()
@@ -626,6 +692,7 @@ def fetch_google_news_rss_fallback(source, site_url, seen_set):
                     "title": title,
                     "fallback_text": combined[:MAX_FALLBACK_CHARS],
                     "prefetched_text": combined[:MAX_FALLBACK_CHARS],
+                    "is_full_text": False,
                     "url": display_url(raw_link),
                     "fetch_url": raw_link,
                     "seen_key": seen_key,
@@ -633,9 +700,18 @@ def fetch_google_news_rss_fallback(source, site_url, seen_set):
                 })
             else:
                 skipped.append(seen_key)
-        return {"ok": True, "source": f"{source} (GNews)", "total": len(feed.entries), "primary": primary, "secondary": [], "skipped": skipped, "error": None}
+        return {
+            "ok": True,
+            "source": f"{source} (GNews)",
+            "total": len(feed.entries),
+            "fresh": fresh_count,
+            "primary": primary,
+            "secondary": [],
+            "skipped": skipped,
+            "error": None,
+        }
     except Exception as e:
-        return {"ok": False, "source": f"{source} (GNews)", "primary": [], "secondary": [], "skipped": [], "error": type(e).__name__}
+        return {"ok": False, "source": f"{source} (GNews)", "total": 0, "fresh": 0, "primary": [], "secondary": [], "skipped": [], "error": type(e).__name__}
 
 
 def scan_single_html(source, url, seen_set):
@@ -752,13 +828,14 @@ def select_round_robin_candidates(candidates_by_site, max_total, max_per_site):
 
 
 def check_secondary_item(item):
-    full_text, fetched_ok = fetch_article_text(
+    full_text, fetched_ok, is_full = fetch_article_text(
         item["fetch_url"], fallback_text=item["fallback_text"]
     )
     if not fetched_ok:
         return None, item
     if matches_keywords(full_text):
         item["prefetched_text"] = full_text
+        item["is_full_text"] = is_full
         return True, item
     return False, item
 
@@ -770,13 +847,21 @@ def fetch_web_matches(hours=LOOKBACK_HOURS, seen_set=None):
 
     rss_results = []
     html_results = []
+    gnews_direct_results = []
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
         rss_futs = [executor.submit(scan_single_rss, src, url, cutoff, seen_set) for src, url in RSS_FEEDS.items()]
         html_futs = [executor.submit(scan_single_html, src, url, seen_set) for src, url in HTML_SOURCES.items()]
+        gnews_futs = (
+            [executor.submit(fetch_google_news_rss_fallback, src, domain, seen_set) for src, domain in GOOGLE_NEWS_SITES.items()]
+            if ENABLE_GOOGLE_NEWS_FALLBACK
+            else []
+        )
         for f in as_completed(rss_futs):
             rss_results.append(f.result())
         for f in as_completed(html_futs):
             html_results.append(f.result())
+        for f in as_completed(gnews_futs):
+            gnews_direct_results.append(f.result())
 
     rss_ok = 0
     for r in rss_results:
@@ -792,7 +877,10 @@ def fetch_web_matches(hours=LOOKBACK_HOURS, seen_set=None):
         if r.get("used_gnews"):
             if r["ok"]:
                 gnews_ok += 1
-                print(f"GNews OK {r['source']} (HTML {r.get('html_error')}): entries={r['total']}, pri={len(r['primary'])}")
+                print(
+                    f"GNews OK {r['source']} (HTML {r.get('html_error')}): "
+                    f"entries={r['total']}, fresh={r.get('fresh', 0)}, pri={len(r['primary'])}"
+                )
             else:
                 print(f"HTML+GNews FAIL {r['source']}: HTML={r.get('html_error')}, GNews={r['error']}")
         elif r["ok"]:
@@ -801,13 +889,23 @@ def fetch_web_matches(hours=LOOKBACK_HOURS, seen_set=None):
         else:
             print(f"HTML FAIL {r['source']}: {r['error']}")
 
+    for r in sorted(gnews_direct_results, key=lambda x: x["source"]):
+        if r["ok"]:
+            gnews_ok += 1
+            print(
+                f"GNews OK {r['source']}: entries={r['total']}, "
+                f"fresh={r.get('fresh', 0)}, pri={len(r['primary'])}"
+            )
+        else:
+            print(f"GNews FAIL {r['source']}: {r['error']}")
+
     matched = []
     skipped_keys = []
     batch_keys = set()
     secondary_by_site = defaultdict(list)
     seen_secondary_keys = set()
 
-    for res in rss_results + html_results:
+    for res in rss_results + html_results + gnews_direct_results:
         for item in res["primary"]:
             key = item["seen_key"]
             if key not in batch_keys:
@@ -853,7 +951,8 @@ def fetch_web_matches(hours=LOOKBACK_HOURS, seen_set=None):
 
     print(
         f"Web summary: RSS={rss_ok}/{len(RSS_FEEDS)}, HTML={html_ok}/{len(HTML_SOURCES)}, "
-        f"GNews={gnews_ok}, matched={len(matched)} (sec_hits={sec_hits}), "
+        f"GNews={gnews_ok}/{len(GOOGLE_NEWS_SITES) + (len(HTML_SOURCES) - html_ok)}, "
+        f"matched={len(matched)} (sec_hits={sec_hits}), "
         f"sec_checked={len(selected_secondary)}/{MAX_SECONDARY_FETCHES}, sec_deferred={deferred_secondary}"
     )
     return matched, final_skipped
@@ -1092,14 +1191,16 @@ if __name__ == "__main__":
     skipped_by_ai = 0
     dup_count = 0
     for item in all_matches[:MAX_ARTICLES_PER_RUN]:
-        full_text = item.get("prefetched_text")
-        if not full_text:
-            if item["type"] == "web":
-                full_text, _ = fetch_article_text(
-                    item["fetch_url"], fallback_text=item["fallback_text"]
-                )
-            else:
-                full_text = item["fallback_text"]
+        is_full_text = True
+        if item.get("prefetched_text"):
+            full_text = item["prefetched_text"]
+            is_full_text = item.get("is_full_text", True)
+        elif item["type"] == "web":
+            full_text, _, is_full_text = fetch_article_text(
+                item["fetch_url"], fallback_text=item["fallback_text"]
+            )
+        else:
+            full_text = item["fallback_text"]
 
         # Փուլ 1․ արագ/մեծ լիմիտով զտիչ (SKIP և DUPLICATE ստուգում)
         screened = screen_news_with_gemini(
@@ -1149,7 +1250,12 @@ if __name__ == "__main__":
         if not translated:
             continue
 
-        final_msg = f"{translated['text']}\n{item['url']}"
+        note = (
+            "\n(ծանուցում․ հոդվածի ամբողջական էջը չի բացվել, թարգմանված է միայն կարճ լիդը)"
+            if not is_full_text
+            else ""
+        )
+        final_msg = f"{translated['text']}{note}\n{item['url']}"
         if send_telegram(final_msg):
             add_seen(item["seen_key"], seen_list, seen_set)
             save_seen_urls(seen_list)
