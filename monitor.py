@@ -203,14 +203,6 @@ RSS_FEEDS = {
         "https://freena.ir/feed",
         "https://freena.ir/rss.xml",
     ],
-    "SNN": [
-        "https://snn.ir/fa/rss/allnews",
-        "https://www.snn.ir/fa/rss/allnews",
-    ],
-    "Entekhab": [
-        "https://www.entekhab.ir/fa/rss/allnews",
-        "https://entekhab.ir/fa/rss/allnews",
-    ],
 
     # 7. Վերլուծական և կովկասյան ուղղվածության հարթակներ
     "Qafqaz": [
@@ -221,12 +213,6 @@ RSS_FEEDS = {
         "https://azariha.org/feed/",
         "https://www.azariha.org/feed/",
     ],
-    
-    # 8․ KhabarFarsi (լրատվական ագրեգատոր)
-    "KhabarFarsi (مهمترین)": "https://khabarfarsi.com/rss/top",
-    "KhabarFarsi (سیاسی)": "https://khabarfarsi.com/rss/category/2470",
-    "KhabarFarsi (اقتصادی)": "https://khabarfarsi.com/rss/category/2471",
-    "KhabarFarsi (بین الملل)": "https://khabarfarsi.com/rss/category/2515",
 }
 
 # Ուղիղ HTML սկաներ այն կայքերի համար, որոնց դոմենը հասանելի է, բայց RSS-ը փակ է կամ դատարկ։
