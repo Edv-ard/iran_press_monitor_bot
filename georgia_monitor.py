@@ -46,7 +46,7 @@ MAX_RECENT_SENT = 40           # Առավելագույնը վերջին 40 նյ
 SEND_DUPLICATE_NOTICE = True   # True = մեկ տողանոց «Վերատպում․..» նշում, False = լուռ բաց թողնել
 MAX_LINKS_PER_HTML_SITE = 60
 REQUEST_TIMEOUT = (5, 8)  # 5 վրկ միացում, 8 վրկ ընթերցում
-MAX_WORKERS = 6           # Զուգահեռ սկանավորում՝ արագ ու անվտանգ
+MAX_WORKERS = 8           # Զուգահեռ սկանավորում՝ արագ ու անվտանգ
 
 # Եթե HTML կայքը տա 403 / timeout / 0 հղում (JS-ով էջ), ավտոմատ կօգտվի Google News RSS-ից
 ENABLE_GOOGLE_NEWS_FALLBACK = True
@@ -67,18 +67,19 @@ HEADERS = {
 
 # 1-ին փուլ՝ արագ և մեծ լիմիտով զտիչ (SKIP և DUPLICATE ստուգման համար)
 FILTER_MODELS = [
-    "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
+    "gemini-3.5-flash-lite",
 ]
 
 # 2-րդ փուլ՝ որակյալ թարգմանություն (միայն զտիչն անցած իրական նոր նյութերի համար)
 TRANSLATE_MODELS = [
     "gemini-helium",
-    "gemini-4-hydrogen",
     "gemini-3.8-flash",
+    "gemini-4-hydrogen",
     "gemini-3.6-flash",
-    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
     "gemini-3.1-flash-lite",
+    "gemini-3.5-flash-lite",
 ]
 
 # Հիմնական բանալի բառեր (արմատային regex՝ վրացերեն հոլովված ձևերն ու TRIPP-ը բռնելու համար)
@@ -134,7 +135,7 @@ RSS_FEEDS = {
     "Batumelebi": "https://batumelebi.ge/feed/",
 }
 
-# Գործող ուղիղ HTML կայքեր (խափանման դեպքում ավտոմատ կանցնեն Google News RSS-ին)
+# Հաստատված գործող ուղիղ HTML կայքեր (16 կայք՝ խափանման դեպքում ավտոմատ կանցնեն Google News RSS-ին)
 HTML_SOURCES = {
     "Imedinews": "https://imedinews.ge/ge/",
     "Formula News": "https://formulanews.ge/",
@@ -144,27 +145,18 @@ HTML_SOURCES = {
     "News.ge": "https://news.ge/",
     "MFA.gov.ge": "https://mfa.gov.ge/news",
     "Police.ge": "https://police.ge/news",
-    "Rustavi 2": "https://rustavi2.ge/ka/news",
     "Commersant": "https://commersant.ge/",
     "InterPressNews": "https://www.interpressnews.ge/ka/",
-    "Civil.ge": "https://civil.ge/ka/",
-    "Ambebi.ge": "https://www.ambebi.ge/",
     "Apsny.ge": "https://www.apsny.ge/",
-    "POSTV": "https://pos.tv/",
     "Aktual.ge": "https://aktual.ge/",
-    "PalitraNews": "https://palitranews.ge/",
     "GHN.ge": "https://ghn.ge/",
-    "NewsHub.ge": "https://newshub.ge/",
-    "Resonance Daily": "https://www.resonancedaily.com/",
     "Transcor.ge": "https://transcor.ge/",
     "FrontNews.ge": "https://frontnews.ge/",
     "Mtavari": "https://mtavari.tv/",
-    "Radio Tavisupleba": "https://www.radiotavisupleba.ge/",
-    "TV Pirveli": "https://tvpirveli.ge/",
 }
 
-# HTML-ից մշտապես 403 / JS / ConnectTimeout տվող կայքեր՝ ուղիղ Google News RSS-ով (առանց ավելորդ սպասելու)։
-# TV Pirveli-ն արդեն ծածկված է Telegram @tvPirveli_ge ալիքով։
+# HTML-ից 403 / JS / timeout տվող կայքեր՝ ուղիղ Google News RSS-ով (առանց HTML-ի վրա ժամանակ կորցնելու)։
+# Radio Tavisupleba-ն և TV Pirveli-ն ծածկված են Telegram ալիքներով (@RadioTavisupleba, @tvPirveli_ge)։
 GOOGLE_NEWS_SITES = {
     "1TV.ge": "1tv.ge",
     "BM.ge": "bm.ge",
@@ -176,6 +168,13 @@ GOOGLE_NEWS_SITES = {
     "President.ge": "president.ge",
     "Parliament.ge": "parliament.ge",
     "MOD.gov.ge": "mod.gov.ge",
+    "Civil.ge": "civil.ge",
+    "Rustavi 2": "rustavi2.ge",
+    "NewsHub.ge": "newshub.ge",
+    "Ambebi.ge": "ambebi.ge",
+    "POSTV": "pos.tv",
+    "PalitraNews": "palitranews.ge",
+    "Resonance Daily": "resonancedaily.com",
 }
 
 # Հաստատված հանրային վրացալեզու Telegram ալիքներ (առանց @-ի)
