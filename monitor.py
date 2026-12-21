@@ -37,7 +37,7 @@ MAX_RECENT_SENT = 40           # Առավելագույն քանակը՝ տոկ�
 SEND_DUPLICATE_NOTICE = True   # False = լուռ բաց թողնել, True = ուղարկել 1 տողանոց «Վերատպում․..» նշում
 
 REQUEST_TIMEOUT = (6, 10)  # (connect timeout, read timeout)
-MAX_WORKERS = 6            # Բալանսավորված զուգահեռություն՝ արագ աշխատանք առանց կայքերի WAF-ը գրգռելու
+MAX_WORKERS = 10            # Բալանսավորված զուգահեռություն՝ արագ աշխատանք առանց կայքերի WAF-ը գրգռելու
 
 # Google News RSS պահեստային սկաներ՝ GitHub-ից timeout տվող իրանական կայքերի համար
 ENABLE_GOOGLE_NEWS_FALLBACK = True
