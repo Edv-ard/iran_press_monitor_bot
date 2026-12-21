@@ -133,6 +133,8 @@ SECONDARY_REGEX = re.compile("|".join(SECONDARY_PATTERNS))
 RSS_FEEDS = {
     "Netgazeti": "https://netgazeti.ge/feed/",
     "Batumelebi": "https://batumelebi.ge/feed/",
+    "1TV.ge": "https://1tv.ge/feed/",
+    "Civil.ge": "https://wp.civil.ge/ka/feed/",
 }
 
 # Հաստատված գործող ուղիղ HTML կայքեր (16 կայք՝ խափանման դեպքում ավտոմատ կանցնեն Google News RSS-ին)
