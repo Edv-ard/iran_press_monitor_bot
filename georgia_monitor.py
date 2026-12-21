@@ -144,6 +144,8 @@ HTML_SOURCES = {
     "News.ge": "https://news.ge/",
     "MFA.gov.ge": "https://mfa.gov.ge/news",
     "Police.ge": "https://police.ge/news",
+    "Rustavi 2": "https://rustavi2.ge/ka/news",
+    "Commersant": "https://commersant.ge/",
 }
 
 # HTML-ից մշտապես 403 / JS / ConnectTimeout տվող կայքեր՝ ուղիղ Google News RSS-ով (առանց ավելորդ սպասելու)։
