@@ -1,0 +1,75 @@
+name: Test Gemini Models
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install google-genai
+        run: pip install google-genai
+
+      - name: List and test models
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          python - << 'EOF'
+          import os
+          import time
+          from google import genai
+          from google.genai import types
+
+          client = genai.Client(
+              api_key=os.environ["GEMINI_API_KEY"].strip(),
+              http_options=types.HttpOptions(
+                  timeout=30000,
+                  retry_options=types.HttpRetryOptions(attempts=1),
+              ),
+          )
+
+          print("=== 1. ՀԱՍԱՆԵԼԻ ՄՈԴԵԼՆԵՐԻ ՑԱՆԿԸ (generateContent) ===")
+          try:
+              for m in client.models.list():
+                  actions = (
+                      getattr(m, "supported_actions", None)
+                      or getattr(m, "supported_generation_methods", None)
+                      or []
+                  )
+                  name = getattr(m, "name", "")
+                  if not actions or "generateContent" in actions:
+                      print(" -", name.removeprefix("models/"))
+          except Exception as e:
+              print("List error:", e)
+
+          print("\n=== 2. ԹԱՐԳՄԱՆՈՒԹՅԱՆ ԹԵՍՏ ԱՄԵՆ ՄՈԴԵԼԻ ՀԱՄԱՐ ===")
+          models_to_test = [
+              "gemini-helium",
+              "gemini-4-hydrogen",
+              "gemini-hydrogen",
+              "gemini-3.8-flash",
+              "gemini-3.6-flash",
+              "gemini-3.5-flash-lite",
+              "gemini-3.1-flash-lite",
+          ]
+
+          prompt = "Թարգմանիր հայերեն մեկ կարճ նախադասությամբ՝ ارمنستان و ایران همکاری‌های ترانزیتی را گسترش می‌دهند."
+          for model_name in models_to_test:
+              t0 = time.time()
+              try:
+                  resp = client.models.generate_content(
+                      model=model_name,
+                      contents=prompt,
+                  )
+                  dt = time.time() - t0
+                  out = (resp.text or "").strip().replace("\n", " ")[:120]
+                  print(f"OK   | {model_name:24s} | {dt:.1f}s | {out}")
+              except Exception as e:
+                  dt = time.time() - t0
+                  err = str(e).replace("\n", " ")[:220]
+                  print(f"FAIL | {model_name:24s} | {dt:.1f}s | {err}")
+          EOF
