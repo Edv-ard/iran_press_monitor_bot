@@ -214,6 +214,70 @@ RSS_FEEDS = {
         "https://azariha.org/feed/",
         "https://www.azariha.org/feed/",
     ],
+    
+    # 8. Միջազգային պարսկալեզու և նոր իրանական RSS հոսքեր
+    "BBC Persian": "https://feeds.bbci.co.uk/persian/rss.xml",
+    "Radio Farda": "https://www.radiofarda.com/api/",
+    "Fararu": [
+        "https://fararu.com/fa/rss/allnews",
+        "https://www.fararu.com/fa/rss/allnews",
+    ],
+    "IMNA": [
+        "https://www.imna.ir/rss",
+        "https://imna.ir/rss",
+    ],
+    "TejaratNews": [
+        "https://tejaratnews.com/feed",
+        "https://tejaratnews.com/rss",
+    ],
+    "Shana": [
+        "https://www.shana.ir/rss",
+        "https://shana.ir/rss",
+    ],
+    "Borna News": [
+        "https://www.borna.news/fa/feeds/",
+        "https://borna.news/feeds/",
+    ],
+    "ICANA": [
+        "https://www.icana.ir/Fa/Rss",
+        "https://www.icana.ir/fa/rss",
+    ],
+    "DefaPress": [
+        "https://defapress.ir/fa/rss/allnews",
+        "https://www.defapress.ir/fa/rss/allnews",
+    ],
+    "AfkarNews": [
+        "https://www.afkarnews.com/fa/feeds/",
+        "https://www.afkarnews.com/feeds/",
+    ],
+    "IQNA": [
+        "https://iqna.ir/fa/rss/allnews",
+        "https://www.iqna.ir/fa/rss/allnews",
+    ],
+    "Shafaqna": [
+        "https://fa.shafaqna.com/feed/",
+        "https://fa.shafaqna.com/rss",
+    ],
+    "Tahlilbazaar": [
+        "https://www.tahlilbazaar.com/rss",
+        "https://tahlilbazaar.com/rss",
+    ],
+    "IranPress": [
+        "https://farsi.iranpress.com/rss",
+        "https://farsi.iranpress.com/fa/rss",
+    ],
+    "NasrNews": [
+        "https://nasrnews.ir/rss",
+        "https://nasrnews.ir/fa/rss/allnews",
+    ],
+    "Anaj": [
+        "https://anaj.ir/feed/",
+        "https://anaj.ir/rss",
+    ],
+    "OtaghIranOnline": [
+        "https://otaghiranonline.ir/rss",
+        "https://otaghiranonline.ir/fa/rss/allnews",
+    ],
 }
 
 # Ուղիղ HTML սկաներ այն կայքերի համար, որոնց դոմենը հասանելի է, բայց RSS-ը փակ է կամ դատարկ։
