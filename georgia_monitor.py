@@ -146,6 +146,21 @@ HTML_SOURCES = {
     "Police.ge": "https://police.ge/news",
     "Rustavi 2": "https://rustavi2.ge/ka/news",
     "Commersant": "https://commersant.ge/",
+    "InterPressNews": "https://www.interpressnews.ge/ka/",
+    "Civil.ge": "https://civil.ge/ka/",
+    "Ambebi.ge": "https://www.ambebi.ge/",
+    "Apsny.ge": "https://www.apsny.ge/",
+    "POSTV": "https://pos.tv/",
+    "Aktual.ge": "https://aktual.ge/",
+    "PalitraNews": "https://palitranews.ge/",
+    "GHN.ge": "https://ghn.ge/",
+    "NewsHub.ge": "https://newshub.ge/",
+    "Resonance Daily": "https://www.resonancedaily.com/",
+    "Transcor.ge": "https://transcor.ge/",
+    "FrontNews.ge": "https://frontnews.ge/",
+    "Mtavari": "https://mtavari.tv/",
+    "Radio Tavisupleba": "https://www.radiotavisupleba.ge/",
+    "TV Pirveli": "https://tvpirveli.ge/",
 }
 
 # HTML-ից մշտապես 403 / JS / ConnectTimeout տվող կայքեր՝ ուղիղ Google News RSS-ով (առանց ավելորդ սպասելու)։
