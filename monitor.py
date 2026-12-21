@@ -203,6 +203,14 @@ RSS_FEEDS = {
         "https://freena.ir/feed",
         "https://freena.ir/rss.xml",
     ],
+    "SNN": [
+        "https://snn.ir/fa/rss/allnews",
+        "https://www.snn.ir/fa/rss/allnews",
+    ],
+    "Entekhab": [
+        "https://www.entekhab.ir/fa/rss/allnews",
+        "https://entekhab.ir/fa/rss/allnews",
+    ],
 
     # 7. Վերլուծական և կովկասյան ուղղվածության հարթակներ
     "Qafqaz": [
