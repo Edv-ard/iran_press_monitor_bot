@@ -193,6 +193,20 @@ RSS_FEEDS = {
         "https://www.eghtesadnews.com/feeds/",
         "https://www.eghtesadnews.com/fa/feeds/",
     ],
+    "Mizan": [
+        "https://www.mizanonline.ir/fa/rss/allnews",
+        "https://mizanonline.ir/fa/rss/allnews",
+    ],
+    "Freena": [
+        "https://freena.ir/rss",
+        "https://freena.ir/fa/rss",
+        "https://freena.ir/feed",
+        "https://freena.ir/rss.xml",
+    ],
+
+    "KhabarFarsi (مهمترین)": "https://khabarfarsi.com/rss/top",
+    "KhabarFarsi (اقتصادی)": "https://khabarfarsi.com/rss/category/2471",
+    
 
     # 7. Վերլուծական և կովկասյան ուղղվածության հարթակներ
     "Qafqaz": [
