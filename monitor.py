@@ -37,9 +37,9 @@ MAX_RECENT_SENT = 40           # Առավելագույն քանակը՝ տոկ�
 SEND_DUPLICATE_NOTICE = True   # False = լուռ բաց թողնել, True = ուղարկել 1 տողանոց «Վերատպում․..» նշում
 
 REQUEST_TIMEOUT = (6, 10)  # (connect timeout, read timeout)
-MAX_WORKERS = 10            # Բալանսավորված զուգահեռություն՝ արագ աշխատանք առանց կայքերի WAF-ը գրգռելու
+MAX_WORKERS = 10           # Բալանսավորված զուգահեռություն՝ արագ աշխատանք առանց կայքերի WAF-ը գրգռելու
 
-# Google News RSS պահեստային սկաներ՝ GitHub-ից timeout տվող իրանական կայքերի համար
+# Google News RSS պահեստային սկաներ՝ GitHub-ից timeout/403 տվող իրանական կայքերի համար
 ENABLE_GOOGLE_NEWS_FALLBACK = True
 
 # Երկրորդ փուլի ստուգում (եթե վերնագրում/լիդում հիմնական բառերը չկան, բայց կան SECONDARY_KEYWORDS՝
@@ -64,15 +64,15 @@ HEADERS = {
 
 # 1-ին փուլ՝ արագ և մեծ լիմիտով զտիչ (SKIP և DUPLICATE ստուգման համար)
 FILTER_MODELS = [
-    "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
+    "gemini-3.5-flash-lite",
 ]
 
 # 2-րդ փուլ՝ որակյալ թարգմանություն (միայն զտիչն անցած իրական նոր նյութերի համար)
 TRANSLATE_MODELS = [
     "gemini-helium",
-    "gemini-4-hydrogen",
     "gemini-3.8-flash",
+    "gemini-4-hydrogen",
     "gemini-3.6-flash",
     "gemini-3.5-flash",
     "gemini-3.1-flash-lite",
@@ -130,8 +130,8 @@ SECONDARY_KEYWORDS_WORD_BOUNDARY = [
     "ارس",
 ]
 
-# Գործող 16 իրանական լրատվականների օպտիմալացված RSS ցանկը (31 հոսք)։
-# Չաշխատող/timeout տվող կայքերը տեղափոխված են HTML_PAGES, GOOGLE_NEWS_SITES և TELEGRAM_CHANNELS բաժիններ։
+# Գործող 30 պարսկալեզու լրատվականների օպտիմալացված RSS ցանկը (44 հոսք)։
+# Չաշխատող/timeout/403 տվող կայքերը տեղափոխված են HTML_PAGES, GOOGLE_NEWS_SITES և TELEGRAM_CHANNELS բաժիններ։
 RSS_FEEDS = {
     # 1. Mehr News — 3 թեմատիկ + ընդհանուր
     "Mehr (ایران در جهان)": "https://www.mehrnews.com/rss/tp/72",
@@ -214,10 +214,9 @@ RSS_FEEDS = {
         "https://azariha.org/feed/",
         "https://www.azariha.org/feed/",
     ],
-    
-    # 8. Միջազգային պարսկալեզու և նոր իրանական RSS հոսքեր
+
+    # 8. Միջազգային պարսկալեզու և նոր իրանական գործող RSS հոսքեր
     "BBC Persian": "https://feeds.bbci.co.uk/persian/rss.xml",
-    "Radio Farda": "https://www.radiofarda.com/api/",
     "Fararu": [
         "https://fararu.com/fa/rss/allnews",
         "https://www.fararu.com/fa/rss/allnews",
@@ -234,17 +233,9 @@ RSS_FEEDS = {
         "https://www.shana.ir/rss",
         "https://shana.ir/rss",
     ],
-    "Borna News": [
-        "https://www.borna.news/fa/feeds/",
-        "https://borna.news/feeds/",
-    ],
     "ICANA": [
         "https://www.icana.ir/Fa/Rss",
         "https://www.icana.ir/fa/rss",
-    ],
-    "DefaPress": [
-        "https://defapress.ir/fa/rss/allnews",
-        "https://www.defapress.ir/fa/rss/allnews",
     ],
     "AfkarNews": [
         "https://www.afkarnews.com/fa/feeds/",
@@ -253,10 +244,6 @@ RSS_FEEDS = {
     "IQNA": [
         "https://iqna.ir/fa/rss/allnews",
         "https://www.iqna.ir/fa/rss/allnews",
-    ],
-    "Shafaqna": [
-        "https://fa.shafaqna.com/feed/",
-        "https://fa.shafaqna.com/rss",
     ],
     "Tahlilbazaar": [
         "https://www.tahlilbazaar.com/rss",
@@ -274,23 +261,11 @@ RSS_FEEDS = {
         "https://anaj.ir/feed/",
         "https://anaj.ir/rss",
     ],
-    "OtaghIranOnline": [
-        "https://otaghiranonline.ir/rss",
-        "https://otaghiranonline.ir/fa/rss/allnews",
-    ],
 }
 
 # Ուղիղ HTML սկաներ այն կայքերի համար, որոնց դոմենը հասանելի է, բայց RSS-ը փակ է կամ դատարկ։
 # Եթե HTML էջը ձախողվի, ավտոմատ կանցնի Google News RSS-ին։
 HTML_PAGES = [
-    {
-        "source": "Iranian Diplomacy (HTML)",
-        "outlet": "Iranian Diplomacy",
-        "domain": "irdiplomacy.ir",
-        "urls": ["http://www.irdiplomacy.ir/", "https://www.irdiplomacy.ir/"],
-        "max_links": 40,
-        "require_digit": True,
-    },
     {
         "source": "Fars News (HTML)",
         "outlet": "Fars News",
@@ -356,35 +331,11 @@ HTML_PAGES = [
         "require_digit": False,
     },
     {
-        "source": "CCSI (HTML)",
-        "outlet": "CCSI",
-        "domain": "ccsi.ir",
-        "urls": ["https://www.ccsi.ir/", "https://ccsi.ir/"],
-        "max_links": 30,
-        "require_digit": False,
-    },
-    {
-        "source": "ICRO (HTML)",
-        "outlet": "ICRO",
-        "domain": "icro.ir",
-        "urls": ["https://www.icro.ir/", "https://icro.ir/"],
-        "max_links": 30,
-        "require_digit": True,
-    },
-    {
         "source": "Rahbord-e Moaser (HTML)",
         "outlet": "Rahbord-e Moaser",
         "domain": "rahbordemoaser.ir",
         "urls": ["https://rahbordemoaser.ir/", "https://www.rahbordemoaser.ir/"],
         "max_links": 30,
-        "require_digit": True,
-    },
-    {
-        "source": "AranNews (HTML)",
-        "outlet": "AranNews",
-        "domain": "fa.arannews.com",
-        "urls": ["https://fa.arannews.com/", "http://fa.arannews.com/"],
-        "max_links": 40,
         "require_digit": True,
     },
     {
@@ -404,14 +355,6 @@ HTML_PAGES = [
         "require_digit": False,
     },
     {
-        "source": "Khabar-e Sobh (HTML)",
-        "outlet": "Khabar-e Sobh",
-        "domain": "khabaresobh.ir",
-        "urls": ["https://khabaresobh.ir/", "https://www.khabaresobh.ir/"],
-        "max_links": 40,
-        "require_digit": True,
-    },
-    {
         "source": "ShamsNews (HTML)",
         "outlet": "ShamsNews",
         "domain": "shamsnews.ir",
@@ -429,7 +372,7 @@ HTML_PAGES = [
     },
 ]
 
-# GitHub Actions-ի IP-ից timeout տվող իրանական կայքեր՝ Google News RSS-ով լրացուցիչ ապահովագրության համար
+# GitHub Actions-ի IP-ից timeout/403 տվող կայքեր՝ Google News RSS-ով լրացուցիչ ապահովագրության համար
 GOOGLE_NEWS_SITES = {
     "YJC": "yjc.ir",
     "Asriran": "asriran.com",
@@ -438,6 +381,11 @@ GOOGLE_NEWS_SITES = {
     "Entekhab": "entekhab.ir",
     "Alef": "alef.ir",
     "Eghtesad Online": "eghtesadonline.com",
+    "Radio Farda": "radiofarda.com",
+    "Borna News": "borna.news",
+    "DefaPress": "defapress.ir",
+    "Shafaqna": "fa.shafaqna.com",
+    "OtaghIranOnline": "otaghiranonline.ir",
 }
 
 # Հանրային իրանական տելեգրամյան ալիքների username-ները (առանց @-ի)
@@ -462,11 +410,15 @@ TELEGRAM_CHANNELS = [
     "EtemadOnline",
     "ilnair",
     "IR_Azariha",
-    # Timeout տվող RSS-ների փոխարինում պաշտոնական Telegram ալիքներով
+    # Timeout/403 տվող RSS-ների փոխարինում պաշտոնական Telegram ալիքներով
     "MyAsriran",
     "entekhab_ir",
     "alef_news",
     "eghtesadonline",
+    "RadioFarda",
+    "defapress_ir",
+    "shafaqna_farsi",
+    "otaghiranonline",
 ]
 
 HOST_ALIASES = {
