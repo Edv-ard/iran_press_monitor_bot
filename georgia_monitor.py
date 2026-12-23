@@ -124,6 +124,11 @@ SECONDARY_PATTERNS = [
     r"საბაჟო",
     r"კასპიის",
     r"მეზობელ",
+    r"ტრამპ",
+    r"აზერბაიჯან",
+    r"ბაქო",
+    r"ნახიჩევან",
+    r"ირან",
 ]
 
 PRIMARY_REGEX = re.compile("|".join(PRIMARY_PATTERNS))
