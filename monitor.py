@@ -19,6 +19,11 @@ from google.genai import types
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+try:
+    from meltwater_imap import fetch_meltwater_items
+except ImportError:
+    fetch_meltwater_items = None
+
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"].strip()
@@ -41,6 +46,11 @@ MAX_WORKERS = 10           # Բալանսավորված զուգահեռությ
 
 # Google News RSS պահեստային սկաներ՝ GitHub-ից timeout/403 տվող իրանական կայքերի համար
 ENABLE_GOOGLE_NEWS_FALLBACK = True
+
+# Meltwater Smart Alerts (Gmail IMAP) ինտեգրացիա
+ENABLE_MELTWATER_IMAP = True
+MELTWATER_IMAP_LABEL = "MW-Iran"
+MELTWATER_MAX_EMAILS = 30
 
 # Երկրորդ փուլի ստուգում (եթե վերնագրում/լիդում հիմնական բառերը չկան, բայց կան SECONDARY_KEYWORDS՝
 # բացում է հոդվածն ու ներսում փնտրում KEYWORDS-ը)։ Անջատելու համար դարձրու False։
@@ -130,7 +140,7 @@ SECONDARY_KEYWORDS_WORD_BOUNDARY = [
     "ارس",
 ]
 
-# Գործող 30 պարսկալեզու լրատվականների օպտիմալացված RSS ցանկը (44 հոսք)։
+# Գործող պարսկալեզու լրատվականների օպտիմալացված RSS ցանկը։
 # Չաշխատող/timeout/403 տվող կայքերը տեղափոխված են HTML_PAGES, GOOGLE_NEWS_SITES և TELEGRAM_CHANNELS բաժիններ։
 RSS_FEEDS = {
     # 1. Mehr News — 3 թեմատիկ + ընդհանուր
@@ -222,10 +232,6 @@ RSS_FEEDS = {
         "https://www.qudsonline.ir/rss",
         "https://www.qudsonline.ir/rss-homepage",
     ],
-    "Fararu": [
-        "https://fararu.com/fa/rss/allnews",
-        "https://www.fararu.com/fa/rss/allnews",
-    ],
     "Shargh Daily": [
         "https://www.sharghdaily.com/feeds/",
         "https://sharghdaily.com/feeds/",
@@ -238,10 +244,6 @@ RSS_FEEDS = {
         "https://7sobh.com/feeds/",
         "https://www.7sobh.com/feeds/",
     ],
-    "TejaratNews": [
-        "https://tejaratnews.com/feed",
-        "https://www.tejaratnews.com/feed",
-    ],
     "Sarpoosh": [
         "https://www.sarpoosh.com/rss/hotnews.xml",
         "https://www.sarpoosh.com/rss/politics.xml",
@@ -251,7 +253,6 @@ RSS_FEEDS = {
         "https://freena.ir/fa/rss",
         "https://freena.ir/feed",
         "https://freena.ir/rss.xml",
-     
     ],
 
     # 7. Վերլուծական և կովկասյան ուղղվածության հարթակներ
@@ -276,6 +277,7 @@ RSS_FEEDS = {
     ],
     "TejaratNews": [
         "https://tejaratnews.com/feed",
+        "https://www.tejaratnews.com/feed",
         "https://tejaratnews.com/rss",
     ],
     "Shana": [
@@ -1557,6 +1559,71 @@ def fetch_telegram_matches(hours=LOOKBACK_HOURS, seen_set=None):
     return matched, list(dict.fromkeys(skipped))
 
 
+def fetch_meltwater_matches(seen_set=None):
+    if not ENABLE_MELTWATER_IMAP:
+        return []
+    if fetch_meltwater_items is None:
+        print("MW IMAP: skipped (meltwater_imap.py not found)")
+        return []
+    if seen_set is None:
+        seen_set = set()
+
+    raw_items = fetch_meltwater_items(
+        label=MELTWATER_IMAP_LABEL,
+        seen_urls=seen_set,
+        max_emails=MELTWATER_MAX_EMAILS,
+    )
+
+    matched = []
+    batch_keys = set()
+    now_ts = time.time()
+
+    for item in raw_items:
+        raw_link = (item.get("url") or "").strip()
+        if not raw_link:
+            continue
+        seen_key = normalize_url(raw_link)
+        if not seen_key or seen_key in seen_set or seen_key in batch_keys:
+            continue
+        batch_keys.add(seen_key)
+
+        is_news = item.get("alert_source") == "news"
+        origin_type = (item.get("origin_type") or "").lower()
+        title = (item.get("title") or "").strip()
+        summary = (item.get("summary") or "").strip()
+
+        if is_news:
+            fallback_text = f"{title}\n{summary}".strip() if summary else title
+            item_type = "mw_news"
+        else:
+            # X/Facebook գրառումներում ամբողջ տեքստն արդեն summary-ում է
+            if origin_type in ("twitter", "x", "facebook") and summary:
+                title = ""
+                fallback_text = summary
+            else:
+                fallback_text = f"{title}\n{summary}".strip() if (summary and summary != title) else (title or summary)
+            item_type = "mw_social"
+
+        if not fallback_text:
+            continue
+
+        matched.append({
+            "type": item_type,
+            "source": item.get("source") or "Meltwater",
+            "outlet": item.get("outlet") or "Meltwater",
+            "title": title,
+            "fallback_text": fallback_text[:MAX_FALLBACK_CHARS],
+            "prefetched_text": None,
+            "url": display_url(raw_link),
+            "fetch_url": raw_link,
+            "seen_key": seen_key,
+            "published_ts": now_ts,
+        })
+
+    print(f"MW summary ({MELTWATER_IMAP_LABEL}): matched={len(matched)}")
+    return matched
+
+
 def screen_news_with_gemini(client, filter_models, source, title, article_text, recent_items, exhausted_models):
     recent_items = recent_items or []
     dup_block = ""
@@ -1581,6 +1648,7 @@ DUPLICATE: <համարը> | <2-5 բառով նյութի էությունը հա
 1. Զտման կանոն (SKIP).
 Պատասխանիր ՄԻԱՅՆ մեկ բառով՝ SKIP, եթե նյութը համապատասխանում է ստորև նշվածներից որևէ մեկին․
 - Զուտ սպորտային է (ֆուտբոլ, ըմբշամարտ, ծանրամարտ, շախմատ, մրցաշարեր), շոու-բիզնեսի/ժամանցի/մշակութային միջոցառման մասին է՝ առանց քաղաքական նշանակության, կամ կենցաղային/քրեական պատահար է՝ առանց միջպետական կամ սահմանային նշանակության։
+- Սոցցանցի (X, YouTube, Facebook) անձնական, կենցաղային, հումորային, տուրիստական կամ անհատ օգտատիրոջ ոչ քաղաքական/ոչ փորձագիտական գրառում է (օր․՝ ճամփորդության/տոների պլաններ, աշխատանք/վիզա փնտրել, առօրյա զրույց)։
 - Հայաստանը, Երևանը, հայերին կամ Ադրբեջանը հիշատակում է միայն պատահական, ոչ էական համատեքստում (օր.՝ նահանգի ընդհանուր ճանապարհային կամ գյուղատնտեսական վիճակագրություն, որտեղ տարածաշրջանային կամ սահմանային էական լուր չկա)։
 - Հայկական մամուլի կամ երրորդ երկրների մամուլի (օր.՝ Ինտերֆաքս, ՏԱՍՍ, Reuters, հայկական կամ ադրբեջանական կայքեր) լուրերի ուղիղ պարսկերեն թարգմանություն/վերատպում է, կամ բացառապես ՀՀ կամ երրորդ երկրի պաշտոնյաների (օր.՝ Փաշինյան, Միրզոյան, Պեսկով և այլն) հայտարարությունների վերաշարադրանք է՝ ԱՌԱՆՑ իրանական պաշտոնական արձագանքի, իրանցի փորձագետի մեկնաբանության, իրանական խմբագրական վերլուծության կամ Իրանի շահերի/սահմանների հետ ուղիղ կապի։
 
@@ -1621,9 +1689,9 @@ def format_news_with_gemini(client, translate_models, source, title, article_tex
 Իրանական ամսաթվերի փոխակերպում (պարտադիր).
 {jalali_ref}
 - Եթե բնագրում հանդիպում է իրանական արևային ամսաթիվ, ամիս կամ տարի, վերևի ճշգրիտ աղյուսակով վերածիր գրիգորյանական համարժեքի և փակագծերում նշիր բնագիր իրանականը․
-  * հստակ օր՝ «դեկտեմբերի 20-ին (ազարի 29-ին)» կամ «2026 թ. դեկտեմբերի 22-ին (1405 թ. դեյի 1-ին)»,
-  * միայն ամիս՝ «2025 թ. ապրիլ–մայիսին (1404 թ. օրդիբեհեշտին)»,
-  * միայն տարի՝ «2026–2027 թթ. (1405 թ.)»։
+  - հստակ օր՝ «դեկտեմբերի 20-ին (ազարի 29-ին)» կամ «2026 թ. դեկտեմբերի 22-ին (1405 թ. դեյի 1-ին)»,
+  - միայն ամիս՝ «2025 թ. ապրիլ–մայիսին (1404 թ. օրդիբեհեշտին)»,
+  - միայն տարի՝ «2026–2027 թթ. (1405 թ.)»։
 
 Պատասխանի առաջին տողը.
 - Ամենաառաջին տողը պարտադիր սկսիր լատինատառ DIGEST: բառով և մեկ կարճ նախադասությամբ ամփոփիր գլխավորը՝
@@ -1679,6 +1747,7 @@ if __name__ == "__main__":
 
     rss_matches, rss_skipped = fetch_rss_and_html_matches(hours=LOOKBACK_HOURS, seen_set=seen_set)
     tg_matches, tg_skipped = fetch_telegram_matches(hours=LOOKBACK_HOURS, seen_set=seen_set)
+    mw_matches = fetch_meltwater_matches(seen_set=seen_set)
 
     # Անհամապատասխան լուրերը նշում ենք որպես ստուգված՝ պահելով ժամանակագրական կարգը
     for skipped in rss_skipped + tg_skipped:
@@ -1687,7 +1756,7 @@ if __name__ == "__main__":
     # Վերջնական դեդուպլիկացիա և դասավորում (ամենաթարմերն առաջինը)
     unique_matches = []
     seen_batch = set()
-    for item in rss_matches + tg_matches:
+    for item in rss_matches + tg_matches + mw_matches:
         key = item["seen_key"]
         if key not in seen_batch:
             seen_batch.add(key)
@@ -1715,7 +1784,7 @@ if __name__ == "__main__":
     dup_count = 0
     for item in unique_matches[:MAX_ARTICLES_PER_RUN]:
         is_full_text = True
-        if item["type"] == "rss":
+        if item["type"] in ("rss", "mw_news"):
             if item.get("prefetched_text"):
                 full_text = item["prefetched_text"]
                 is_full_text = item.get("is_full_text", True)
