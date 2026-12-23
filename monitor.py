@@ -399,11 +399,9 @@ HTML_PAGES = [
 # GitHub Actions-ի IP-ից timeout/403 տվող կայքեր՝ Google News RSS-ով լրացուցիչ ապահովագրության համար
 GOOGLE_NEWS_SITES = {
     "YJC": "yjc.ir",
-    "Asriran": "asriran.com",
     "IRIB News": "iribnews.ir",
     "SNN": "snn.ir",
     "Entekhab": "entekhab.ir",
-    "Alef": "alef.ir",
     "Eghtesad Online": "eghtesadonline.com",
     "Radio Farda": "radiofarda.com",
     "Borna News": "borna.news",
