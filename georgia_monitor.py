@@ -166,16 +166,13 @@ HTML_SOURCES = {
     "Alia.ge": "https://www.alia.ge/",
     "Publika.ge": "https://publika.ge/",
     "Forbes.ge": "https://forbes.ge/",
-    "Pia.ge": "https://pia.ge/",
     "RealPolitika.ge": "https://realpolitika.ge/",
     "Primetime.ge": "https://www.primetime.ge/",
     "iPress.ge": "https://ipress.ge/",
     "POSTV": "https://postvmedia.ge/",
     "GBC.ge": "https://gbc.ge/",
     "GeoTimes.ge": "https://geotimes.ge/",
-    "PalitraNews": "https://palitranews.ge/",
     "BusinessInsider.ge": "https://www.businessinsider.ge/?lng=geo",
-    "Radio Tavisupleba": "https://www.radiotavisupleba.ge/",
 }
 
 # HTML-ից 403 / JS / timeout տվող կայքեր՝ ուղիղ Google News RSS-ով (առանց HTML-ի վրա ժամանակ կորցնելու)։
