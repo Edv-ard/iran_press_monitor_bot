@@ -379,6 +379,14 @@ HTML_PAGES = [
         "require_digit": True,
     },
     {
+        "source": "Iranian Diplomacy (HTML)",
+        "outlet": "Iranian Diplomacy",
+        "domain": "irdiplomacy.ir",
+        "urls": ["http://www.irdiplomacy.ir/", "https://www.irdiplomacy.ir/"],
+        "max_links": 40,
+        "require_digit": True,
+    },
+    {
         "source": "Yazeco (HTML)",
         "outlet": "Yazeco",
         "domain": "yazeco.ir",
