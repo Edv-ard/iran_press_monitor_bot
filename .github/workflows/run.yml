@@ -27,6 +27,8 @@ jobs:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          MW_GMAIL_USER: ${{ secrets.MW_GMAIL_USER }}
+          MW_GMAIL_APP_PASSWORD: ${{ secrets.MW_GMAIL_APP_PASSWORD }}
         run: python monitor.py
       - name: Save seen URLs
         if: always()
