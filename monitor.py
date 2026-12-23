@@ -198,6 +198,22 @@ RSS_FEEDS = {
         "https://www.mizanonline.ir/fa/rss/allnews",
         "https://mizanonline.ir/fa/rss/allnews",
     ],
+    "Alef": [
+        "https://www.alef.ir/rss/latest/all.xml",
+        "http://www.alef.ir/rss/latest/all.xml",
+    ],
+    "Asriran": [
+        "https://www.asriran.com/fa/rss/allnews",
+        "https://asriran.com/fa/rss/allnews",
+    ],
+    "SNN": [
+        "https://snn.ir/fa/rss/allnews",
+        "https://www.snn.ir/fa/rss/allnews",
+    ],
+    "Entekhab": [
+        "https://www.entekhab.ir/fa/rss/allnews",
+        "https://entekhab.ir/fa/rss/allnews",
+    ],
     "Freena": [
         "https://freena.ir/rss",
         "https://freena.ir/fa/rss",
