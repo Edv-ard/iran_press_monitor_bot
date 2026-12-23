@@ -436,14 +436,6 @@ HTML_PAGES = [
         "require_digit": True,
     },
     {
-        "source": "Bazar-e Arya (HTML)",
-        "outlet": "Bazar-e Arya",
-        "domain": "bazarearya.ir",
-        "urls": ["https://www.bazarearya.ir/", "https://bazarearya.ir/"],
-        "max_links": 40,
-        "require_digit": True,
-    },
-    {
         "source": "ParsCulture (HTML)",
         "outlet": "ParsCulture",
         "domain": "parsculture.org",
