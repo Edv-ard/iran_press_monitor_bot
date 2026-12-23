@@ -214,11 +214,44 @@ RSS_FEEDS = {
         "https://www.entekhab.ir/fa/rss/allnews",
         "https://entekhab.ir/fa/rss/allnews",
     ],
+    "Ettelaat": [
+        "https://www.ettelaat.com/rss",
+        "https://www.ettelaat.com/rss-homepage",
+    ],
+    "Quds Online": [
+        "https://www.qudsonline.ir/rss",
+        "https://www.qudsonline.ir/rss-homepage",
+    ],
+    "Fararu": [
+        "https://fararu.com/fa/rss/allnews",
+        "https://www.fararu.com/fa/rss/allnews",
+    ],
+    "Shargh Daily": [
+        "https://www.sharghdaily.com/feeds/",
+        "https://sharghdaily.com/feeds/",
+    ],
+    "Ham-Mihan": [
+        "https://hammihanonline.ir/feeds/",
+        "https://www.hammihanonline.ir/feeds/",
+    ],
+    "7sobh": [
+        "https://7sobh.com/feeds/",
+        "https://www.7sobh.com/feeds/",
+    ],
+    "TejaratNews": [
+        "https://tejaratnews.com/feed",
+        "https://www.tejaratnews.com/feed",
+    ],
+    "Sarpoosh": [
+        "https://www.sarpoosh.com/rss/hotnews.xml",
+        "https://www.sarpoosh.com/rss/politics.xml",
+    ],
     "Freena": [
         "https://freena.ir/rss",
         "https://freena.ir/fa/rss",
         "https://freena.ir/feed",
         "https://freena.ir/rss.xml",
+     
     ],
 
     # 7. Վերլուծական և կովկասյան ուղղվածության հարթակներ
@@ -385,6 +418,38 @@ HTML_PAGES = [
         "urls": ["http://www.irdiplomacy.ir/", "https://www.irdiplomacy.ir/"],
         "max_links": 40,
         "require_digit": True,
+    },
+    {
+        "source": "Al-Alam (HTML)",
+        "outlet": "Al-Alam",
+        "domain": "fa.alalam.ir",
+        "urls": ["https://fa.alalam.ir/"],
+        "max_links": 40,
+        "require_digit": True,
+    },
+    {
+        "source": "JahanNews (HTML)",
+        "outlet": "JahanNews",
+        "domain": "jahannews.com",
+        "urls": ["https://www.jahannews.com/", "https://jahannews.com/"],
+        "max_links": 40,
+        "require_digit": True,
+    },
+    {
+        "source": "Bazar-e Arya (HTML)",
+        "outlet": "Bazar-e Arya",
+        "domain": "bazarearya.ir",
+        "urls": ["https://www.bazarearya.ir/", "https://bazarearya.ir/"],
+        "max_links": 40,
+        "require_digit": True,
+    },
+    {
+        "source": "ParsCulture (HTML)",
+        "outlet": "ParsCulture",
+        "domain": "parsculture.org",
+        "urls": ["https://www.parsculture.org/world/", "https://www.parsculture.org/"],
+        "max_links": 30,
+        "require_digit": False,
     },
     {
         "source": "Yazeco (HTML)",
