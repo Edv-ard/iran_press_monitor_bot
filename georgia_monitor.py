@@ -154,6 +154,7 @@ HTML_SOURCES = {
     "Transcor.ge": "https://transcor.ge/",
     "FrontNews.ge": "https://frontnews.ge/",
     "Mtavari": "https://mtavari.tv/",
+    "Info9.ge": "https://info9.ge/",
 }
 
 # HTML-ից 403 / JS / timeout տվող կայքեր՝ ուղիղ Google News RSS-ով (առանց HTML-ի վրա ժամանակ կորցնելու)։
