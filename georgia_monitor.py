@@ -28,6 +28,11 @@ from google.genai import types
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+try:
+    from meltwater_imap import fetch_meltwater_items
+except ImportError:
+    fetch_meltwater_items = None
+
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 TELEGRAM_TOKEN = os.environ["GEORGIA_TELEGRAM_TOKEN"].strip()
@@ -50,6 +55,11 @@ MAX_WORKERS = 8           # Զուգահեռ սկանավորում՝ արագ �
 
 # Եթե HTML կայքը տա 403 / timeout / 0 հղում (JS-ով էջ), ավտոմատ կօգտվի Google News RSS-ից
 ENABLE_GOOGLE_NEWS_FALLBACK = True
+
+# Meltwater Smart Alerts (Gmail IMAP) ինտեգրացիա
+ENABLE_MELTWATER_IMAP = True
+MELTWATER_IMAP_LABEL = "MW-Georgia"
+MELTWATER_MAX_EMAILS = 30
 
 # Երկրորդ փուլի ստուգում (round-robin բաշխում բոլոր կայքերի միջև)
 ENABLE_SECONDARY_FILTER = True
@@ -141,7 +151,7 @@ RSS_FEEDS = {
     "Civil.ge": "https://wp.civil.ge/ka/feed/",
 }
 
-# Հաստատված գործող ուղիղ HTML կայքեր (16 կայք՝ խափանման դեպքում ավտոմատ կանցնեն Google News RSS-ին)
+# Հաստատված գործող ուղիղ HTML կայքեր (խափանման դեպքում ավտոմատ կանցնեն Google News RSS-ին)
 HTML_SOURCES = {
     "Imedinews": "https://imedinews.ge/ge/",
     "Formula News": "https://formulanews.ge/",
@@ -1085,6 +1095,74 @@ def fetch_telegram_matches(hours=LOOKBACK_HOURS, seen_set=None):
     return matched, list(dict.fromkeys(skipped))
 
 
+def fetch_meltwater_matches(seen_set=None):
+    if not ENABLE_MELTWATER_IMAP:
+        return []
+    if fetch_meltwater_items is None:
+        print("MW IMAP: skipped (meltwater_imap.py not found)")
+        return []
+    if seen_set is None:
+        seen_set = set()
+
+    raw_items = fetch_meltwater_items(
+        label=MELTWATER_IMAP_LABEL,
+        seen_urls=seen_set,
+        max_emails=MELTWATER_MAX_EMAILS,
+    )
+
+    matched = []
+    batch_keys = set()
+    now_ts = time.time()
+
+    for item in raw_items:
+        raw_link = (item.get("url") or "").strip()
+        if not raw_link:
+            continue
+        seen_key = normalize_url(raw_link)
+        if not seen_key or seen_key in seen_set or seen_key in batch_keys:
+            continue
+        batch_keys.add(seen_key)
+
+        is_news = item.get("alert_source") == "news"
+        origin_type = (item.get("origin_type") or "").lower()
+        title = (item.get("title") or "").strip()
+        summary = (item.get("summary") or "").strip()
+
+        if is_news:
+            fallback_text = f"{title}\n{summary}".strip() if summary else title
+            item_type = "mw_news"
+        else:
+            # X/Facebook գրառումներում ամբողջ տեքստն արդեն summary-ում է
+            if origin_type in ("twitter", "x", "facebook") and summary:
+                title = ""
+                fallback_text = summary
+            else:
+                fallback_text = (
+                    f"{title}\n{summary}".strip()
+                    if (summary and summary != title)
+                    else (title or summary)
+                )
+            item_type = "mw_social"
+
+        if not fallback_text:
+            continue
+
+        matched.append({
+            "type": item_type,
+            "source": item.get("source") or "Meltwater",
+            "title": title,
+            "fallback_text": fallback_text[:MAX_FALLBACK_CHARS],
+            "prefetched_text": None,
+            "url": display_url(raw_link),
+            "fetch_url": raw_link,
+            "seen_key": seen_key,
+            "published_ts": now_ts,
+        })
+
+    print(f"MW summary ({MELTWATER_IMAP_LABEL}): matched={len(matched)}")
+    return matched
+
+
 def screen_news_with_gemini(client, filter_models, source, title, article_text, recent_items, exhausted_models):
     recent_items = recent_items or []
     dup_block = ""
@@ -1109,6 +1187,7 @@ DUPLICATE: <համարը> | <2-5 բառով նյութի էությունը հա
 1. Զտման կանոն (SKIP).
 Պատասխանիր ՄԻԱՅՆ մեկ բառով՝ SKIP, եթե նյութը համապատասխանում է ստորև նշվածներից որևէ մեկին․
 - Զուտ սպորտային է (ֆուտբոլ, ըմբշամարտ, շախմատ, մրցաշարեր), շոու-բիզնեսի/ժամանցի մասին է, կենցաղային/քրեական պատահար է՝ առանց միջպետական կամ սահմանային նշանակության, կամ Հայաստանը/Երևանը/հայերին հիշատակում է միայն պատահական, ոչ էական համատեքստում։
+- Սոցցանցի (Facebook, X, YouTube) անձնական, կենցաղային, հումորային, տուրիստական, գովազդային կամ անհատ օգտատիրոջ ոչ քաղաքական/ոչ փորձագիտական գրառում կամ մեկնաբանություն է (օր․՝ ճամփորդության/տոների պլաններ, հյուրանոցի/տուրի գովազդ, աշխատանք փնտրել, առօրյա զրույց)։
 - Հայկական մամուլի կամ երրորդ երկրների մամուլի (օր.՝ ռուսական/արևմտյան գործակալություններ, Կրեմլի հայտարարություններ, հայկական կամ ադրբեջանական կայքեր) ուղիղ վրացերեն թարգմանություն/վերատպում է, կամ բացառապես ՀՀ կամ երրորդ երկրի պաշտոնյաների (օր.՝ Փաշինյան, Ալեն Սիմոնյան, Նարիշկին, Պեսկով) հայտարարությունների վերաշարադրանք է՝ ԱՌԱՆՑ վրացական պաշտոնական արձագանքի, վրացի փորձագետի/վերլուծաբանի մեկնաբանության, վրացական խմբագրական վերլուծության կամ Վրաստանի շահերի/տարանցման/սահմանների հետ ուղիղ կապի։
 
 ԵՐԲԵՔ մի՛ արա SKIP, եթե՝
@@ -1200,13 +1279,14 @@ if __name__ == "__main__":
 
     web_matches, web_skipped = fetch_web_matches(hours=LOOKBACK_HOURS, seen_set=seen_set)
     tg_matches, tg_skipped = fetch_telegram_matches(hours=LOOKBACK_HOURS, seen_set=seen_set)
+    mw_matches = fetch_meltwater_matches(seen_set=seen_set)
 
     for skipped in web_skipped + tg_skipped:
         add_seen(skipped, seen_list, seen_set)
 
     all_matches = []
     seen_in_run = set()
-    for item in web_matches + tg_matches:
+    for item in web_matches + tg_matches + mw_matches:
         key = item["seen_key"]
         if key not in seen_in_run:
             seen_in_run.add(key)
@@ -1237,7 +1317,7 @@ if __name__ == "__main__":
         if item.get("prefetched_text"):
             full_text = item["prefetched_text"]
             is_full_text = item.get("is_full_text", True)
-        elif item["type"] == "web":
+        elif item["type"] in ("web", "mw_news"):
             full_text, _, is_full_text = fetch_article_text(
                 item["fetch_url"], fallback_text=item["fallback_text"]
             )
