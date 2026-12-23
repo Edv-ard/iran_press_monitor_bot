@@ -53,8 +53,8 @@ ENABLE_GOOGLE_NEWS_FALLBACK = True
 
 # Երկրորդ փուլի ստուգում (round-robin բաշխում բոլոր կայքերի միջև)
 ENABLE_SECONDARY_FILTER = True
-MAX_SECONDARY_FETCHES = 25
-MAX_SECONDARY_PER_SITE = 4
+MAX_SECONDARY_FETCHES = 40
+MAX_SECONDARY_PER_SITE = 5
 
 HEADERS = {
     "User-Agent": (
