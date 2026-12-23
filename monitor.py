@@ -1570,7 +1570,7 @@ def fetch_meltwater_matches(seen_set=None):
 
     raw_items = fetch_meltwater_items(
         label=MELTWATER_IMAP_LABEL,
-        seen_urls=seen_set,
+        seen_urls=None,
         max_emails=MELTWATER_MAX_EMAILS,
     )
 
@@ -1581,13 +1581,30 @@ def fetch_meltwater_matches(seen_set=None):
     for item in raw_items:
         raw_link = (item.get("url") or "").strip()
         if not raw_link:
+            print(f"MW DROP (no url): {item.get('source')}")
             continue
+
+        is_news = item.get("alert_source") == "news"
+        doc_id = (item.get("doc_id") or "").strip()
         seen_key = normalize_url(raw_link)
-        if not seen_key or seen_key in seen_set or seen_key in batch_keys:
+
+        # Սոցցանցերում տարբեր գրառումներ կարող են նույն էջի URL-ն ունենալ․
+        # կցում ենք Meltwater-ի եզակի documentId-ն, որ նույն էջի հաջորդ գրառումները չկորչեն
+        if not is_news and doc_id and seen_key:
+            sep = "&" if "?" in seen_key else "?"
+            seen_key = normalize_url(f"{seen_key}{sep}mw_doc={doc_id}")
+
+        if not seen_key:
+            print(f"MW DROP (bad url): {raw_link}")
+            continue
+        if seen_key in seen_set:
+            print(f"MW DROP (already seen): {item.get('source')} | {raw_link}")
+            continue
+        if seen_key in batch_keys:
+            print(f"MW DROP (batch dup): {item.get('source')} | {raw_link}")
             continue
         batch_keys.add(seen_key)
 
-        is_news = item.get("alert_source") == "news"
         origin_type = (item.get("origin_type") or "").lower()
         title = (item.get("title") or "").strip()
         summary = (item.get("summary") or "").strip()
@@ -1601,10 +1618,15 @@ def fetch_meltwater_matches(seen_set=None):
                 title = ""
                 fallback_text = summary
             else:
-                fallback_text = f"{title}\n{summary}".strip() if (summary and summary != title) else (title or summary)
+                fallback_text = (
+                    f"{title}\n{summary}".strip()
+                    if (summary and summary != title)
+                    else (title or summary)
+                )
             item_type = "mw_social"
 
         if not fallback_text:
+            print(f"MW DROP (empty text): {item.get('source')} | {raw_link}")
             continue
 
         matched.append({
