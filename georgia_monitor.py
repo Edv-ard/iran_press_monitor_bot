@@ -160,6 +160,15 @@ HTML_SOURCES = {
     "FrontNews.ge": "https://frontnews.ge/",
     "Mtavari": "https://mtavari.tv/",
     "Info9.ge": "https://info9.ge/",
+    "NewPosts.ge": "https://newposts.ge/",
+    "Saqinform.ge": "http://www.saqinform.ge/",
+    "BP.ge": "https://bp.ge/",
+    "Alia.ge": "https://www.alia.ge/",
+    "Publika.ge": "https://publika.ge/",
+    "Forbes.ge": "https://forbes.ge/",
+    "Pia.ge": "https://pia.ge/",
+    "RealPolitika.ge": "https://realpolitika.ge/",
+    "Primetime.ge": "https://www.primetime.ge/",
 }
 
 # HTML-ից 403 / JS / timeout տվող կայքեր՝ ուղիղ Google News RSS-ով (առանց HTML-ի վրա ժամանակ կորցնելու)։
@@ -181,15 +190,6 @@ GOOGLE_NEWS_SITES = {
     "POSTV": "pos.tv",
     "PalitraNews": "palitranews.ge",
     "Resonance Daily": "resonancedaily.com",
-    "NewPosts.ge": "https://newposts.ge/",
-    "Saqinform.ge": "http://www.saqinform.ge/",
-    "BP.ge": "https://bp.ge/",
-    "Alia.ge": "https://www.alia.ge/",
-    "Publika.ge": "https://publika.ge/",
-    "Forbes.ge": "https://forbes.ge/",
-    "Pia.ge": "https://pia.ge/",
-    "RealPolitika.ge": "https://realpolitika.ge/",
-    "Primetime.ge": "https://www.primetime.ge/",
 }
 
 # Հաստատված հանրային վրացալեզու Telegram ալիքներ (առանց @-ի)
