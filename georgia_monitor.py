@@ -84,12 +84,12 @@ FILTER_MODELS = [
 # 2-րդ փուլ՝ որակյալ թարգմանություն (միայն զտիչն անցած իրական նոր նյութերի համար)
 TRANSLATE_MODELS = [
     "gemini-helium",
-    "gemini-3.8-flash",
     "gemini-4-hydrogen",
+    "gemini-3.8-flash",
     "gemini-3.6-flash",
     "gemini-3.5-flash",
-    "gemini-3.1-flash-lite",
     "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
 ]
 
 # Հիմնական բանալի բառեր (արմատային regex՝ վրացերեն հոլովված ձևերն ու TRIPP-ը բռնելու համար)
