@@ -710,7 +710,7 @@ def fetch_google_news_rss_fallback(source, site_url_or_domain, seen_set):
     if not domain:
         return {"ok": False, "source": f"{source} (GNews)", "total": 0, "fresh": 0, "primary": [], "secondary": [], "skipped": [], "error": "no domain"}
     # Վրացերեն բանալի բառերով որոնումը ստիպում է Google News-ին բերել կայքերի վրացերեն բաժինը՝ անգլերենի փոխարեն
-    query = quote_plus(f"site:{domain} {GNEWS_KA_QUERY} when:30d")
+    query = quote_plus(f"site:{domain} {GNEWS_KA_QUERY} when:2d")
     gnews_url = f"https://news.google.com/rss/search?q={query}&hl=ka&gl=GE&ceid=GE:ka"
     cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
     primary = []
