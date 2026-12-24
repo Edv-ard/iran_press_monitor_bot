@@ -1,13 +1,5 @@
 [
   {
-    "ts": 1797945131.5,
-    "date": "2026-12-22 13:12 UTC",
-    "source": "InterPressNews",
-    "title": "დიმიტრი პესკოვი - სომხეთი ევრაზიის ეკონომიკურ კავშირსა და ევროკავშირში წევრობის საკითხზე რეფერენდუმს 2027 წლის განმავლობაში ჩაატარებს",
-    "digest": "Կրեմլի մամուլի քարտուղար Դմիտրի Պեսկովը հայտարարել է, որ Հայաստանը 2027 թվականի ընթացքում հանրաքվե կանցկացնի Եվրասիական տնտեսական միությանն ու ԵՄ-ին անդամակցության հարցով։",
-    "url": "https://www.interpressnews.ge/ka/article/888236-dimitri-peskovi-somxeti-evraziis-ekonomikur-kavshirsa-da-evrokavshirshi-cevrobis-sakitxze-reperendums-2027-clis-ganmavlobashi-chaatarebs"
-  },
-  {
     "ts": 1797966735.1,
     "date": "2026-12-22 19:12 UTC",
     "source": "News.ge",
@@ -174,5 +166,14 @@
     "title": "რუსეთმა შესაძლოა, ქართულ ვაშლს ბაზარი ჩაუკეტოს - ექსპორტის 96% სწორედ ამ ქვეყანაზე მოდის",
     "digest": "«Բիզնես ՊրեսՆյուզ»-ը հաղորդում է, որ ՌԴ-ն կարող է փակել շուկան վրացական խնձորի համար, որի արտահանման 96%-ը բաժին է ընկնում այդ երկրին։",
     "url": "https://www.bpn.ge/article/160074-rusetma-shesazloa-kartul-vashls-bazari-chauketos-eksportis-96-scored-am-kveqanaze-modis"
+  },
+  {
+    "ts": 1798121472.2,
+    "date": "2026-12-24 14:11 UTC",
+    "source": "Imedinews",
+    "length_tag": "լրիվ հոդված",
+    "title": "პოლიტიკა 24 დეკემბერი 2026, 18:01 ნიკოლოზ სამხარაძე: საქართველოსა და სომხეთს შორის ურთიერთობების დინამიკა არის ძალიან კარგი, მაღალი ვიზიტების ურთიერთგაცვლა თითქმის ყოველ თვეს ხდება. საგარეო ურთიერთობათა კომიტეტის დელეგაცია დღეს იმყოფება ერევანში, სადაც ჩატარდა ერთობლივი სხდომა საქართველოსა და სომხეთის პარლამენტების საგარეო ურთიერთობათა კომიტეტების",
+    "digest": "Նիկոլոզ Սամխարաձեն Երևանում հայտարարել է, որ Վրաստանի և ՀՀ միջև հարաբերությունների դինամիկան շատ լավ է, իսկ բարձրաստիճան այցերը կատարվում են գրեթե ամեն ամիս։",
+    "url": "https://imedi.ge/ge/politika/488660/nikoloz-samkharadze-saqartvelosa-da-somkhets-shoris-urtiertobebis-dinamika-aris-dzalian-kargi-magali-vizitebis-urtiertgatsvla-titqmis-kovel-tves-khdeba-sagareo-urtiertobata-komitetis-delegatsia-dges-imkopeba-erevanshi-sadats-chatarda-ertoblivi-skhdoma-saqartvelosa-da-somkhetis-parlamentebis-sagareo-urtiertobata-komitetebis"
   }
 ]
