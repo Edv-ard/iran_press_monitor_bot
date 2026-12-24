@@ -74,19 +74,19 @@ HEADERS = {
 
 # 1-ին փուլ՝ արագ և մեծ լիմիտով զտիչ (SKIP և DUPLICATE ստուգման համար)
 FILTER_MODELS = [
-    "gemini-3.1-flash-lite",
     "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
 ]
 
 # 2-րդ փուլ՝ որակյալ թարգմանություն (միայն զտիչն անցած իրական նոր նյութերի համար)
 TRANSLATE_MODELS = [
     "gemini-helium",
-    "gemini-3.8-flash",
     "gemini-4-hydrogen",
+    "gemini-3.8-flash",
     "gemini-3.6-flash",
     "gemini-3.5-flash",
-    "gemini-3.1-flash-lite",
     "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
 ]
 
 # Պարսկական/լատինական տառերի հավաքածու՝ բառասահմանային regex-ի համար
