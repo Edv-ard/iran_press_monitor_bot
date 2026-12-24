@@ -484,7 +484,7 @@ TELEGRAM_CHANNELS = [
     "mehrnews",
     "isna94",
     "den_ir",
-    "YjcNewsChannel",  
+    "YjcNewsChannel",
     # Լրացուցիչ պաշտոնական ալիքներ՝ RSS-ներից բացի լրացուցիչ ապահովագրության համար
     "Farsna",
     "Nournews_ir",
@@ -832,7 +832,7 @@ def save_recent_sent(recent_list):
         json.dump(trimmed, f, ensure_ascii=False, indent=2)
 
 
-def call_gemini_models(client, models, prompt, exhausted_models, retries_per_model=2):
+def call_gemini_models(client, models, prompt, exhausted_models, retries_per_model=1):
     last_err = None
     for model_name in models:
         if model_name in exhausted_models:
@@ -853,6 +853,7 @@ def call_gemini_models(client, models, prompt, exhausted_models, retries_per_mod
                     f"{err_str[:250]}"
                 )
                 last_err = e
+                err_low = err_str.lower()
                 if (
                     "429" in err_str
                     or "RESOURCE_EXHAUSTED" in err_str
@@ -860,15 +861,18 @@ def call_gemini_models(client, models, prompt, exhausted_models, retries_per_mod
                     or "NOT_FOUND" in err_str
                     or "400" in err_str
                     or "INVALID_ARGUMENT" in err_str
-                    or "not supported" in err_str.lower()
+                    or "503" in err_str
+                    or "UNAVAILABLE" in err_str
+                    or "504" in err_str
+                    or "DEADLINE_EXCEEDED" in err_str
+                    or "timeout" in err_low
+                    or "not supported" in err_low
                 ):
                     exhausted_models.add(model_name)
                     print(f"Model marked unavailable for this run: {model_name}")
                     break
                 if attempt < retries_per_model - 1:
                     time.sleep(4 * (attempt + 1))
-                else:
-                    time.sleep(1)
 
     print(f"Զգուշացում․ չհաջողվեց ստանալ պատասխան մոդելներից։ Վերջին սխալը՝ {last_err}")
     return None
@@ -1795,7 +1799,7 @@ if __name__ == "__main__":
     client = genai.Client(
         api_key=GEMINI_API_KEY,
         http_options=types.HttpOptions(
-            timeout=60000,
+            timeout=35000,
             retry_options=types.HttpRetryOptions(attempts=1),
         ),
     )
