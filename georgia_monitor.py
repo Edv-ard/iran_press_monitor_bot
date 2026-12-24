@@ -139,7 +139,7 @@ SECONDARY_PATTERNS = [
     r"ბაქო",
     r"ნახიჩევან",
     r"ირან",
-    r"რუს"
+    r"რუს",
 ]
 
 PRIMARY_REGEX = re.compile("|".join(PRIMARY_PATTERNS))
@@ -180,31 +180,15 @@ HTML_SOURCES = {
     "RealPolitika.ge": "https://realpolitika.ge/",
     "Primetime.ge": "https://www.primetime.ge/",
     "iPress.ge": "https://ipress.ge/",
-    "POSTV": "https://postvmedia.ge/",
     "GBC.ge": "https://gbc.ge/",
     "GeoTimes.ge": "https://geotimes.ge/",
     "BusinessInsider.ge": "https://www.businessinsider.ge/?lng=geo",
 }
 
-# HTML-ից 403 / JS / timeout տվող կայքեր՝ ուղիղ Google News RSS-ով (առանց HTML-ի վրա ժամանակ կորցնելու)։
-# Civil.ge-ն տեղափոխված է ուղիղ վրացերեն RSS, իսկ Radio Tavisupleba-ն և TV Pirveli-ն ծածկված են Telegram ալիքներով։
+# Google News RSS-ով վրացերեն արդյունք տվող կայքեր (մնացած փակ/JS կայքերը ծածկված են Meltwater-ով և Telegram-ով)
 GOOGLE_NEWS_SITES = {
     "1TV.ge": "1tv.ge",
-    "BM.ge": "bm.ge",
-    "BPN.ge": "bpn.ge",
-    "Tabula": "tabula.ge",
-    "Kviris Palitra": "kvirispalitra.ge",
-    "GFSIS": "gfsis.org",
     "Gov.ge": "gov.ge",
-    "President.ge": "president.ge",
-    "Parliament.ge": "parliament.ge",
-    "MOD.gov.ge": "mod.gov.ge",
-    "Rustavi 2": "rustavi2.ge",
-    "NewsHub.ge": "newshub.ge",
-    "Ambebi.ge": "ambebi.ge",
-    "POSTV": "pos.tv",
-    "PalitraNews": "palitranews.ge",
-    "Resonance Daily": "resonancedaily.com",
 }
 
 # Հաստատված հանրային վրացալեզու Telegram ալիքներ (առանց @-ի)
@@ -487,7 +471,7 @@ def save_recent_sent(recent_list):
         json.dump(trimmed, f, ensure_ascii=False, indent=2)
 
 
-def call_gemini_models(client, models, prompt, exhausted_models, retries_per_model=2):
+def call_gemini_models(client, models, prompt, exhausted_models, retries_per_model=1):
     last_err = None
     for model_name in models:
         if model_name in exhausted_models:
@@ -508,6 +492,7 @@ def call_gemini_models(client, models, prompt, exhausted_models, retries_per_mod
                     f"{err_str[:250]}"
                 )
                 last_err = e
+                err_low = err_str.lower()
                 if (
                     "429" in err_str
                     or "RESOURCE_EXHAUSTED" in err_str
@@ -515,15 +500,18 @@ def call_gemini_models(client, models, prompt, exhausted_models, retries_per_mod
                     or "NOT_FOUND" in err_str
                     or "400" in err_str
                     or "INVALID_ARGUMENT" in err_str
-                    or "not supported" in err_str.lower()
+                    or "503" in err_str
+                    or "UNAVAILABLE" in err_str
+                    or "504" in err_str
+                    or "DEADLINE_EXCEEDED" in err_str
+                    or "timeout" in err_low
+                    or "not supported" in err_low
                 ):
                     exhausted_models.add(model_name)
                     print(f"Model marked unavailable for this run: {model_name}")
                     break
                 if attempt < retries_per_model - 1:
                     time.sleep(4 * (attempt + 1))
-                else:
-                    time.sleep(1)
 
     print(f"Զգուշացում․ չհաջողվեց ստանալ պատասխան մոդելներից։ Վերջին սխալը՝ {last_err}")
     return None
@@ -699,11 +687,12 @@ def scan_single_rss(source, url, cutoff, seen_set):
     except Exception as e:
         return {"ok": False, "source": source, "primary": [], "secondary": [], "skipped": [], "error": type(e).__name__}
 
+
 GNEWS_KA_QUERY = (
-    "(სომხეთი OR სომხეთის OR სომხეთში OR სომხური OR ერევანი OR ერევნის "
-    "OR ფაშინიანი OR მირზოიანი OR ზანგეზურის OR სიუნიქის "
-    "OR ყარაბაღი OR ლარსი OR ლარსზე OR სადახლო OR ბაგრატაშენი)"
+    "(სომხეთი OR სომხეთის OR სომხეთს OR სომხეთში OR სომხური "
+    "OR ერევანი OR ფაშინიანი OR ზანგეზურის OR ლარსი OR ლარსზე)"
 )
+
 
 def fetch_google_news_rss_fallback(source, site_url_or_domain, seen_set):
     domain = normalize_host(site_url_or_domain)
@@ -1327,7 +1316,7 @@ if __name__ == "__main__":
     client = genai.Client(
         api_key=GEMINI_API_KEY,
         http_options=types.HttpOptions(
-            timeout=60000,
+            timeout=35000,
             retry_options=types.HttpRetryOptions(attempts=1),
         ),
     )
