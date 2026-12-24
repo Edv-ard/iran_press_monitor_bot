@@ -484,7 +484,7 @@ TELEGRAM_CHANNELS = [
     "mehrnews",
     "isna94",
     "den_ir",
-    "YjcNewsChannel",
+    "YjcNewsChannel",  
     # Լրացուցիչ պաշտոնական ալիքներ՝ RSS-ներից բացի լրացուցիչ ապահովագրության համար
     "Farsna",
     "Nournews_ir",
