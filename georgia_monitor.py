@@ -139,6 +139,7 @@ SECONDARY_PATTERNS = [
     r"ბაქო",
     r"ნახიჩევან",
     r"ირან",
+    r"რუს"
 ]
 
 PRIMARY_REGEX = re.compile("|".join(PRIMARY_PATTERNS))
