@@ -698,13 +698,18 @@ def scan_single_rss(source, url, cutoff, seen_set):
     except Exception as e:
         return {"ok": False, "source": source, "primary": [], "secondary": [], "skipped": [], "error": type(e).__name__}
 
+GNEWS_KA_QUERY = (
+    "(სომხეთი OR სომხეთის OR სომხეთში OR სომხური OR ერევანი OR ერევნის "
+    "OR ფაშინიანი OR მირზოიანი OR ზანგეზურის OR სიუნიქის "
+    "OR ყარაბაღი OR ლარსი OR ლარსზე OR სადახლო OR ბაგრატაშენი)"
+)
 
 def fetch_google_news_rss_fallback(source, site_url_or_domain, seen_set):
     domain = normalize_host(site_url_or_domain)
     if not domain:
         return {"ok": False, "source": f"{source} (GNews)", "total": 0, "fresh": 0, "primary": [], "secondary": [], "skipped": [], "error": "no domain"}
-    # when:2d՝ որպեսզի Google News-ը բերի միայն վերջին 1-2 օրվա թարմ նյութերը՝ առանց հին հոդվածներով լցվելու
-    query = quote_plus(f"site:{domain} when:2d")
+    # Վրացերեն բանալի բառերով որոնումը ստիպում է Google News-ին բերել կայքերի վրացերեն բաժինը՝ անգլերենի փոխարեն
+    query = quote_plus(f"site:{domain} {GNEWS_KA_QUERY} when:2d")
     gnews_url = f"https://news.google.com/rss/search?q={query}&hl=ka&gl=GE&ceid=GE:ka"
     cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
     primary = []
@@ -732,7 +737,7 @@ def fetch_google_news_rss_fallback(source, site_url_or_domain, seen_set):
             title = clean_html(entry.get("title", ""))
             summary = clean_html(entry.get("summary", "") or entry.get("description", ""))
             combined = f"{title}\n{summary}".strip()
-            if matches_keywords(combined):
+            if GEORGIAN_LEAK_RE.search(combined) and matches_keywords(combined):
                 primary.append({
                     "type": "web",
                     "source": f"{source} (via Google News)",
