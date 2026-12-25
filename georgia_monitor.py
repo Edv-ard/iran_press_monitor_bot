@@ -40,7 +40,7 @@ CHAT_ID = os.environ["GEORGIA_CHAT_ID"].strip()
 GEMINI_API_KEY = os.environ["GEMINI_API_KEY"].strip()
 
 SEEN_FILE = "georgia_seen.json"
-MAX_SEEN_ITEMS = 10000
+MAX_SEEN_ITEMS = 50000
 LOOKBACK_HOURS = 12.0
 MAX_ARTICLES_PER_RUN = 10
 MAX_ARTICLE_CHARS = 25000
@@ -60,6 +60,10 @@ ENABLE_GOOGLE_NEWS_FALLBACK = True
 ENABLE_MELTWATER_IMAP = True
 MELTWATER_IMAP_LABEL = "MW-Georgia"
 MELTWATER_MAX_EMAILS = 30
+
+# Եթե թարգմանության մեջ հայտնաբերվի չթարգմանված վրացատառ բառ կամ հայերեն բառին կպած լատինատառ,
+# կանի 1 կարճ սրբագրական կանչ FILTER_MODELS-ով՝ մինչև կույր տառադարձումը (մաքուր տեքստերի դեպքում 0 լրացուցիչ հարցում)
+ENABLE_LEAK_PROOFREAD = True
 
 # Երկրորդ փուլի ստուգում (round-robin բաշխում բոլոր կայքերի միջև)
 ENABLE_SECONDARY_FILTER = True
@@ -267,6 +271,7 @@ GEORGIAN_TO_ARMENIAN = {
     "ხ": "խ", "ჯ": "ջ", "ჰ": "հ",
 }
 GEORGIAN_LEAK_RE = re.compile(r"[\u10A0-\u10FF\u1C90-\u1CBF]+")
+MIXED_SCRIPT_LEAK_RE = re.compile(r"[\u0531-\u0587][A-Za-z]|[A-Za-z][\u0531-\u0587]")
 
 _thread_local = threading.local()
 
@@ -333,6 +338,12 @@ def clean_georgian_leaks(text):
         return converted
 
     return GEORGIAN_LEAK_RE.sub(repl, text)
+
+
+def has_script_leak(text):
+    if not text:
+        return False
+    return bool(GEORGIAN_LEAK_RE.search(text) or MIXED_SCRIPT_LEAK_RE.search(text))
 
 
 def normalize_url(url):
@@ -478,6 +489,16 @@ def add_seen(url, seen_list, seen_set):
         seen_list.append(norm)
 
 
+def touch_seen_urls(touched_keys, seen_list, seen_set):
+    """HTML կայքերի գլխավոր էջում դեռ մնացած արդեն տեսած հղումները տեղափոխում է ցուցակի վերջ,
+    որպեսզի georgia_seen.json-ից դուրս չմղվեն և օրեր անց նորից չուղարկվեն։"""
+    valid = [k for k in dict.fromkeys(touched_keys) if k in seen_set]
+    if not valid:
+        return seen_list
+    valid_set = set(valid)
+    return [u for u in seen_list if u not in valid_set] + valid
+
+
 def save_seen_urls(seen_list):
     trimmed = seen_list[-MAX_SEEN_ITEMS:]
     with open(SEEN_FILE, "w", encoding="utf-8") as f:
@@ -513,17 +534,30 @@ def save_recent_sent(recent_list):
         json.dump(trimmed, f, ensure_ascii=False, indent=2)
 
 
-def call_gemini_models(client, models, prompt, exhausted_models, retries_per_model=1):
+def call_gemini_models(
+    client,
+    models,
+    prompt,
+    exhausted_models,
+    retries_per_model=1,
+    temperature=None,
+    transient_failures=None,
+):
     last_err = None
+    gen_config = (
+        types.GenerateContentConfig(temperature=temperature)
+        if temperature is not None
+        else None
+    )
     for model_name in models:
         if model_name in exhausted_models:
             continue
         for attempt in range(retries_per_model):
             try:
-                response = client.models.generate_content(
-                    model=model_name,
-                    contents=prompt,
-                )
+                kwargs = {"model": model_name, "contents": prompt}
+                if gen_config is not None:
+                    kwargs["config"] = gen_config
+                response = client.models.generate_content(**kwargs)
                 if response and response.text:
                     print(f"Success with model: {model_name}")
                     return response.text.strip()
@@ -535,22 +569,32 @@ def call_gemini_models(client, models, prompt, exhausted_models, retries_per_mod
                 )
                 last_err = e
                 err_low = err_str.lower()
-                if (
+                is_permanent = (
                     "429" in err_str
                     or "RESOURCE_EXHAUSTED" in err_str
                     or "404" in err_str
                     or "NOT_FOUND" in err_str
                     or "400" in err_str
                     or "INVALID_ARGUMENT" in err_str
-                    or "503" in err_str
+                    or "not supported" in err_low
+                )
+                is_transient = (
+                    "503" in err_str
                     or "UNAVAILABLE" in err_str
                     or "504" in err_str
                     or "DEADLINE_EXCEEDED" in err_str
                     or "timeout" in err_low
-                    or "not supported" in err_low
-                ):
+                )
+                if is_permanent:
                     exhausted_models.add(model_name)
                     print(f"Model marked unavailable for this run: {model_name}")
+                    break
+                if is_transient:
+                    if transient_failures is not None:
+                        transient_failures[model_name] = transient_failures.get(model_name, 0) + 1
+                        if transient_failures[model_name] >= 2:
+                            exhausted_models.add(model_name)
+                            print(f"Model marked unavailable after repeated transient errors: {model_name}")
                     break
                 if attempt < retries_per_model - 1:
                     time.sleep(4 * (attempt + 1))
@@ -680,7 +724,7 @@ def scan_single_rss(source, url, cutoff, seen_set):
     try:
         resp = smart_get(url, timeout=REQUEST_TIMEOUT)
         if resp.status_code != 200:
-            return {"ok": False, "source": source, "primary": [], "secondary": [], "skipped": [], "error": f"HTTP {resp.status_code}"}
+            return {"ok": False, "source": source, "primary": [], "secondary": [], "skipped": [], "touched": [], "error": f"HTTP {resp.status_code}"}
         feed = feedparser.parse(resp.content)
         primary = []
         secondary = []
@@ -725,9 +769,9 @@ def scan_single_rss(source, url, cutoff, seen_set):
             else:
                 skipped.append(seen_key)
 
-        return {"ok": True, "source": source, "total": len(feed.entries), "primary": primary, "secondary": secondary, "skipped": skipped, "error": None}
+        return {"ok": True, "source": source, "total": len(feed.entries), "primary": primary, "secondary": secondary, "skipped": skipped, "touched": [], "error": None}
     except Exception as e:
-        return {"ok": False, "source": source, "primary": [], "secondary": [], "skipped": [], "error": type(e).__name__}
+        return {"ok": False, "source": source, "primary": [], "secondary": [], "skipped": [], "touched": [], "error": type(e).__name__}
 
 
 GNEWS_KA_QUERY = (
@@ -739,7 +783,7 @@ GNEWS_KA_QUERY = (
 def fetch_google_news_rss_fallback(source, site_url_or_domain, seen_set):
     domain = normalize_host(site_url_or_domain)
     if not domain:
-        return {"ok": False, "source": f"{source} (GNews)", "total": 0, "fresh": 0, "primary": [], "secondary": [], "skipped": [], "error": "no domain"}
+        return {"ok": False, "source": f"{source} (GNews)", "total": 0, "fresh": 0, "primary": [], "secondary": [], "skipped": [], "touched": [], "error": "no domain"}
     # Վրացերեն բանալի բառերով որոնումը ստիպում է Google News-ին բերել կայքերի վրացերեն բաժինը՝ անգլերենի փոխարեն
     query = quote_plus(f"site:{domain} {GNEWS_KA_QUERY} when:2d")
     gnews_url = f"https://news.google.com/rss/search?q={query}&hl=ka&gl=GE&ceid=GE:ka"
@@ -750,7 +794,7 @@ def fetch_google_news_rss_fallback(source, site_url_or_domain, seen_set):
     try:
         resp = smart_get(gnews_url, timeout=REQUEST_TIMEOUT)
         if resp.status_code != 200:
-            return {"ok": False, "source": f"{source} (GNews)", "total": 0, "fresh": 0, "primary": [], "secondary": [], "skipped": [], "error": f"HTTP {resp.status_code}"}
+            return {"ok": False, "source": f"{source} (GNews)", "total": 0, "fresh": 0, "primary": [], "secondary": [], "skipped": [], "touched": [], "error": f"HTTP {resp.status_code}"}
         feed = feedparser.parse(resp.content)
         for entry in feed.entries:
             raw_link = (entry.get("link") or "").strip()
@@ -792,10 +836,11 @@ def fetch_google_news_rss_fallback(source, site_url_or_domain, seen_set):
             "primary": primary,
             "secondary": [],
             "skipped": skipped,
+            "touched": [],
             "error": None,
         }
     except Exception as e:
-        return {"ok": False, "source": f"{source} (GNews)", "total": 0, "fresh": 0, "primary": [], "secondary": [], "skipped": [], "error": type(e).__name__}
+        return {"ok": False, "source": f"{source} (GNews)", "total": 0, "fresh": 0, "primary": [], "secondary": [], "skipped": [], "touched": [], "error": type(e).__name__}
 
 
 def scan_single_html(source, url, seen_set):
@@ -807,7 +852,7 @@ def scan_single_html(source, url, seen_set):
                 fb["used_gnews"] = True
                 fb["html_error"] = f"HTTP {resp.status_code}"
                 return fb
-            return {"ok": False, "source": source, "primary": [], "secondary": [], "skipped": [], "error": f"HTTP {resp.status_code}", "used_gnews": False}
+            return {"ok": False, "source": source, "primary": [], "secondary": [], "skipped": [], "touched": [], "error": f"HTTP {resp.status_code}", "used_gnews": False}
 
         soup = BeautifulSoup(resp.content, "html.parser")
         for tag in soup(["script", "style", "noscript", "nav", "footer", "form"]):
@@ -835,17 +880,19 @@ def scan_single_html(source, url, seen_set):
                 fb["used_gnews"] = True
                 fb["html_error"] = "0 links (JS page)"
                 return fb
-            return {"ok": False, "source": source, "primary": [], "secondary": [], "skipped": [], "error": "0 links", "used_gnews": False}
+            return {"ok": False, "source": source, "primary": [], "secondary": [], "skipped": [], "touched": [], "error": "0 links", "used_gnews": False}
 
         primary = []
         secondary = []
         skipped = []
+        touched = []
         unseen_count = 0
         for seen_key, (raw_link, title) in link_titles.items():
             if seen_key in seen_set:
+                touched.append(seen_key)
                 continue
             if unseen_count >= MAX_LINKS_PER_HTML_SITE:
-                break
+                continue
             unseen_count += 1
             item_data = {
                 "type": "web",
@@ -873,6 +920,7 @@ def scan_single_html(source, url, seen_set):
             "primary": primary,
             "secondary": secondary,
             "skipped": skipped,
+            "touched": touched,
             "error": None,
             "used_gnews": False,
         }
@@ -882,7 +930,7 @@ def scan_single_html(source, url, seen_set):
             fb["used_gnews"] = True
             fb["html_error"] = type(e).__name__
             return fb
-        return {"ok": False, "source": source, "primary": [], "secondary": [], "skipped": [], "error": type(e).__name__, "used_gnews": False}
+        return {"ok": False, "source": source, "primary": [], "secondary": [], "skipped": [], "touched": [], "error": type(e).__name__, "used_gnews": False}
 
 
 def select_round_robin_candidates(candidates_by_site, max_total, max_per_site):
@@ -985,6 +1033,7 @@ def fetch_web_matches(hours=LOOKBACK_HOURS, seen_set=None):
 
     matched = []
     skipped_keys = []
+    touched_keys = []
     batch_keys = set()
     secondary_by_site = defaultdict(list)
     seen_secondary_keys = set()
@@ -1003,6 +1052,8 @@ def fetch_web_matches(hours=LOOKBACK_HOURS, seen_set=None):
         for key in res["skipped"]:
             if key not in batch_keys:
                 skipped_keys.append(key)
+        for key in res.get("touched", []):
+            touched_keys.append(key)
 
     selected_secondary, deferred_secondary = select_round_robin_candidates(
         secondary_by_site,
@@ -1037,9 +1088,10 @@ def fetch_web_matches(hours=LOOKBACK_HOURS, seen_set=None):
         f"Web summary: RSS={rss_ok}/{len(RSS_FEEDS)}, HTML={html_ok}/{len(HTML_SOURCES)}, "
         f"GNews={gnews_ok}/{len(GOOGLE_NEWS_SITES) + (len(HTML_SOURCES) - html_ok)}, "
         f"matched={len(matched)} (sec_hits={sec_hits}), "
-        f"sec_checked={len(selected_secondary)}/{MAX_SECONDARY_FETCHES}, sec_deferred={deferred_secondary}"
+        f"sec_checked={len(selected_secondary)}/{MAX_SECONDARY_FETCHES}, "
+        f"sec_deferred={deferred_secondary}, html_touched={len(dict.fromkeys(touched_keys))}"
     )
-    return matched, final_skipped
+    return matched, final_skipped, touched_keys
 
 
 def scan_single_telegram(channel, cutoff, seen_set):
@@ -1227,6 +1279,7 @@ def screen_news_with_gemini(
     recent_items,
     exhausted_models,
     length_tag="լրիվ հոդված",
+    transient_failures=None,
 ):
     recent_items = recent_items or []
     excerpt = build_screen_excerpt(article_text)
@@ -1251,16 +1304,17 @@ DUPLICATE: <համարը> | <2-5 բառով նյութի էությունը հա
     prompt = f"""
 Ստուգիր ներքևում տրված վրացական լրատվական նյութը և որոշիր՝ այն բաց թողնել (SKIP), կրկնություն է (DUPLICATE), թե նոր կարևոր նյութ է (NEW)։
 
-1. Առաջնահերթ պահպանման կանոն (ԵՐԲԵՔ մի՛ արա SKIP — այս կետը գերակայում է ստորև բերված SKIP կանոններին).
+1. Առաջնահերթ պահպանման կանոն (ԵՐԲԵՔ մի՛ արա SKIP — այս կետը գերակայում է ստորև բերված SKIP կանոններին, ԲԱՅՑ գործում է ՄԻԱՅՆ այն դեպքում, երբ նյութն իրականում առնչվում է Հայաստանին, Հարավային Կովկասին, Ջավախքին/Վրաստանի հայ համայնքին կամ Վրաստանով ու տարածաշրջանով անցնող տարանցիկ միջանցքներին/սահմանային անցակետերին).
 ԵՐԲԵՔ մի՛ արա SKIP, եթե նյութը համապատասխանում է ստորև նշվածներից որևէ մեկին՝
-- Վրացական հարթակի սեփական վերլուծություն է (օր.՝ «Տրանսկոր», Civil.ge, Netgazeti և այլն) կամ վրացի պաշտոնյայի, քաղաքական գործչի, փորձագետի, բիզնեսի ներկայացուցչի արձագանք/մեկնաբանություն է։
+- Հայաստանին, Հարավային Կովկասին, Ջավախքին կամ տարածաշրջանային տարանցմանը վերաբերող վրացական հարթակի սեփական վերլուծություն է (օր.՝ «Տրանսկոր», Civil.ge, Netgazeti և այլն) կամ վրացի պաշտոնյայի, քաղաքական գործչի, փորձագետի, բիզնեսի ներկայացուցչի արձագանք/մեկնաբանություն է։
 - Վերաբերում է Վրաստան–Հայաստան երկկողմ հարաբերություններին, փոխայցերին, Վրաստանի միջով կամ Հարավային Կովկասի տարանցմանը, սահմանային անցակետերին (Վերին Լարս, Սադախլո, Բագրատաշեն), Բաքու–Թբիլիսի–Կարս երկաթուղուն, Փոթիի/Բաթումիի/Անակլիայի նավահանգիստներին, «Միջին միջանցքին», «Զանգեզուրի միջանցք»/«Թրամփի ուղի»/TRIPP կամ «Խաղաղության խաչմերուկ» նախագծերի ազդեցությանը Վրաստանի ու տարածաշրջանի վրա, կամ ՀՀ պաշտոնյան ուղիղ խոսում է Վրաստանի մասին / հարցազրույց է տալիս վրացական լրատվամիջոցին։
 - Վերաբերում է Ջավախքին կամ Վրաստանի հայ համայնքի քաղաքական, սոցիալական, իրավական ու կրթական հարցերին։
 - Վերաբերում է միջազգային կառույցներում (ԵԱՀԿ, ԵՄ, ՄԱԿ, ԵԽԽՎ և այլն) Վրաստանի քվեարկություններին, արգելափակումներին կամ դիրքորոշումներին Հայաստանին և Հարավային Կովկասին առնչվող հարցերում։
-- Տեքստը շատ կարճ է (միայն վերնագիր կամ կարճ լիդ՝ չբացված էջից, Google News-ից կամ Meltwater-ից), և թեման առնչվում է տարածաշրջանային քաղաքականությանը, դիվանագիտությանը, անվտանգությանը կամ տարանցմանը․ կասկածի դեպքում նախընտրիր NEW։
+- Տեքստը շատ կարճ է (միայն վերնագիր կամ կարճ լիդ՝ չբացված էջից, Google News-ից կամ Meltwater-ից), և թեման բացահայտորեն առնչվում է Հայաստանին, Հարավային Կովկասին, Ջավախքին կամ տարածաշրջանային տարանցմանը/սահմանային անցակետերին․ կասկածի դեպքում նախընտրիր NEW։
 
 2. Զտման կանոն (SKIP).
 Եթե նյութը չի ընկնում 1-ին կետի պահպանվող թեմաների մեջ, պատասխանիր ՄԻԱՅՆ մեկ բառով՝ SKIP, եթե նյութը համապատասխանում է ստորև նշվածներից որևէ մեկին․
+- Նյութում բոլորովին չեն հիշատակվում Հայաստանը, Ջավախքը/հայերը, Հարավային Կովկասի տարանցիկ միջանցքները կամ սահմանային անցակետերը (օր․՝ զուտ Վրաստանի ներքաղաքական վեճեր, Վրաստան–ԵՄ/ԱՄՆ ներքին թեմաներ, տոնական շնորհավորանքներ կամ ընդհանուր միջազգային լուրեր՝ առանց Հայաստանի և տարածաշրջանային տարանցման հետ կապի)։
 - Զուտ սպորտային է (ֆուտբոլ, ըմբշամարտ, շախմատ, մրցաշարեր), շոու-բիզնեսի/ժամանցի մասին է, կենցաղային/քրեական պատահար է՝ առանց միջպետական կամ սահմանային նշանակության, կամ Հայաստանը/Երևանը/հայերին հիշատակում է միայն պատահական, ոչ էական համատեքստում։
 - Սոցցանցի (Facebook, X, YouTube) անձնական, կենցաղային, տուրիստական, գովազդային կամ շարքային օգտատիրոջ ոչ քաղաքական/ոչ փորձագիտական գրառում կամ մեկնաբանություն է (օր․՝ ճամփորդության/տոների պլաններ, հյուրանոցի/տուրի գովազդ, աշխատանք փնտրել, առօրյա զրույց)․ բացի քաղաքական գործիչների, պաշտոնյաների, դիվանագետների, լրագրողների, փորձագետների և պաշտոնական էջերի քաղաքական գրառումներից (նույնիսկ եթե դրանք կարճ են կամ հեգնական)։
 - Հայկական մամուլի կամ երրորդ երկրների մամուլի (օր.՝ ռուսական/արևմտյան գործակալություններ, Կրեմլի հայտարարություններ, հայկական կամ ադրբեջանական կայքեր) ուղիղ վրացերեն թարգմանություն/վերատպում է, կամ բացառապես ՀՀ կամ երրորդ երկրի պաշտոնյաների (օր.՝ Փաշինյան, Ալեն Սիմոնյան, Նարիշկին, Պեսկով) հայտարարությունների վերաշարադրանք է՝ ԱՌԱՆՑ վրացական պաշտոնական արձագանքի, վրացի փորձագետի/վերլուծաբանի մեկնաբանության, վրացական խմբագրական վերլուծության կամ Վրաստանի շահերի/տարանցման/սահմանների հետ ուղիղ կապի։
@@ -1274,19 +1328,61 @@ DUPLICATE: <համարը> | <2-5 բառով նյութի էությունը հա
 Տեքստ՝
 {excerpt}
 """
-    raw = call_gemini_models(client, filter_models, prompt, exhausted_models)
+    raw = call_gemini_models(
+        client,
+        filter_models,
+        prompt,
+        exhausted_models,
+        temperature=0.0,
+        transient_failures=transient_failures,
+    )
     return parse_screen_result(raw, recent_items)
 
 
-def format_news_with_gemini(client, translate_models, source, title, article_text, exhausted_models):
+def proofread_script_leaks(client, filter_models, text, exhausted_models, transient_failures=None):
+    prompt = f"""
+Սրբագրիր ստորև բերված հայերեն տեքստը՝ ուղղելով ՄԻԱՅՆ չթարգմանված վրացերեն բառերը (հասարակ բառերը թարգմանիր գրական հայերենով՝ օր․՝ «მცდარი» → «սխալ/կեղծ», իսկ հատուկ անունները գրիր հայատառ), հայերեն բառերի ներսում սխալմամբ խառնված լատինատառերը և ակնհայտ տառասխալները։
+- Մի՛ փոխիր տեքստի իմաստը, կառուցվածքը, թվերը, ամսաթվերը կամ պարբերությունները։
+- Վերադարձրու ՄԻԱՅՆ ուղղված հայերեն տեքստը՝ առանց մեկնաբանությունների և առանց markdown նշանների։
+
+Տեքստ՝
+{text}
+"""
+    fixed = call_gemini_models(
+        client,
+        filter_models,
+        prompt,
+        exhausted_models,
+        temperature=0.0,
+        transient_failures=transient_failures,
+    )
+    if fixed and len(fixed) >= len(text) * 0.6:
+        return fixed
+    return text
+
+
+def format_news_with_gemini(
+    client,
+    translate_models,
+    source,
+    title,
+    article_text,
+    exhausted_models,
+    transient_failures=None,
+):
     prompt = f"""
 Թարգմանիր և խտացված, մոնիթորինգային-վերլուծական հայերենով ներկայացրու ստորև տրված վրացական նյութը՝ առանց տառացի թարգմանության և առանց ավելորդ ծավալի, բայց անփոփոխ պահպանելով բոլոր էական փաստերը, թվերը, դիրքորոշումներն ու քաղաքական-տնտեսական շեշտադրումները։
 
+Թեմատիկ առաջնահերթություն (շատ կարևոր).
+- Եթե հոդվածը, հարցազրույցը կամ մամուլի ասուլիսը բազմաթեմա է (օր․՝ Վրաստանի ներքաղաքական վեճեր, ԵՄ/ԱՄՆ հարաբերություններ, այլ երկրների թեմաներ), ԲԱՅՑ մեջը կա հատված Հայաստանի, Հարավային Կովկասի, Ջավախքի, Վրաստան–Հայաստան հարաբերությունների, Վերին Լարսի/սահմանային անցակետերի, տարանցիկ միջանցքների («Միջին միջանցք», ԲԹԿ, «Զանգեզուրի միջանցք», «Թրամփի ուղի» / TRIPP, «Խաղաղության խաչմերուկ») կամ միջազգային կառույցներում (ԵԱՀԿ, ԵՄ, ՄԱԿ) Հայաստանին առնչվող դիրքորոշումների մասին, ապա՝
+  - գլխավոր ուշադրությունն ու ծավալը հատկացրու հենց այդ թեմատիկ հատվածին․ պարտադիր հիշատակիր կոնկրետ հարցը կամ տերմինը և ճշգրիտ փոխանցիր բոլոր նրբերանգներն ու ուղերձները,
+  - մնացած՝ մեր թեմայի հետ կապ չունեցող ներքին կամ կողմնակի թեմաները մի՛ ծավալիր (բավարարվիր 1 սեղմ նախադասությամբ՝ միայն համատեքստը պարզ դարձնելու համար, կամ բաց թող երկրորդական մանրամասները)։
+
 Ծավալը և կառուցվածքը (պահպանիր լակոնիկությունը, բայց մի՛ կորցրու կարևոր բովանդակությունը).
 - Ամբողջ տեքստը պետք է տեղավորվի ՄԵԿ Telegram հաղորդագրության մեջ (առավելագույնը մինչև 3500 նիշ)․
-  • սովորական լուրերը՝ 1–2 կարճ պարբերություն (մոտ 400–900 նիշ),
-  • միջին ծավալի վերլուծական հոդվածներն ու հարցազրույցները՝ ամփոփ, մոտ 1500–2200 նիշ,
-  • առանձնապես ծավալուն, բազմաշերտ և կարևոր վերլուծությունները, համաժողովների ամփոփումները, զեկույցներն ու մեծ հարցազրույցները՝ մինչև 3000–3500 նիշ, եթե բնագիրը հարուստ է էական փաստարկներով, թվերով, սակագներով, ժամկետներով կամ տարբեր փորձագետների/պաշտոնյաների դիրքորոշումներով։
+  - սովորական լուրերը՝ 1–2 կարճ պարբերություն (մոտ 400–900 նիշ),
+  - միջին ծավալի վերլուծական հոդվածներն ու հարցազրույցները՝ ամփոփ, մոտ 1500–2200 նիշ,
+  - առանձնապես ծավալուն, բազմաշերտ և կարևոր վերլուծությունները, համաժողովների ամփոփումները, զեկույցներն ու մեծ հարցազրույցները՝ մինչև 3000–3500 նիշ, եթե բնագիրը հարուստ է էական փաստարկներով, թվերով, սակագներով, ժամկետներով կամ տարբեր փորձագետների/պաշտոնյաների դիրքորոշումներով։
 - Մի՛ կրճատիր կարևոր թվերը, անունները, սակագները, իրավական/քաղաքական ձևակերպումներն ու առանցքային փաստարկները միայն փոքր ծավալ ստանալու համար, բայց նաև մի՛ «ջուր լցրու» կարճ կամ կրկնվող նյութերի վրա։
 - Ծավալուն վերլուծության կամ համաժողովի դեպքում մի՛ ներկայացրու յուրաքանչյուր բանախոսի ամբողջ ելույթը կամ կրկնվող բացատրությունները․ խմբավորիր գլխավոր եզրակացությունները, կարևոր թվերը, սակագները, ժամկետներն ու տարածաշրջանային ռիսկերը։
 - Պաշտոնական, դիվանագիտական կամ օպերատիվ լուր․ ուղիղ սկսիր պաշտոնյայից կամ դեպքից (մի՛ գրիր «... լրատվամիջոցը հաղորդում է», եթե աղբյուրի նշումն իմաստային կարևորություն չունի), գրիր 1–2 խիտ պարբերությամբ՝ հիմնականում անուղղակի խոսքով, ուղիղ մեջբերում թողնելով միայն 1 ամենասուր արտահայտության համար։
@@ -1294,14 +1390,14 @@ def format_news_with_gemini(client, translate_models, source, title, article_tex
 - Եթե տրված տեքստը շատ կարճ է (միայն վերնագիր կամ լիդ), ճշգրիտ թարգմանիր եղածը՝ առանց որևէ բան հորինելու։
 
 Լեզու, հապավումներ և խմբագրական կանոններ.
-- Ամբողջ տեքստը, այդ թվում՝ բոլոր անձնանունները, տեղանունները, գերատեսչությունների ու վրացական լրատվամիջոցների անվանումները (օր.՝ «TV Պիրվելի», «Տրանսկոր», «Ճորոխ», «Լոճինի») գրիր ԲԱՑԱՌԱՊԵՍ հայատառ․ չօգտագործես ոչ մի վրացերեն տառ (ոչ ամբողջական բառ, ոչ էլ առանձին տառ հայերեն բառի ներսում), և հետևիր, որ բառերի արանքում բացատները չկորչեն։
-- Հայտնի կառույցների և պետությունների անունները գրիր ընդունված հայերեն հապավումներով՝ ՀՀ, ՌԴ, ԱՄՆ, ԵՄ, ՄԱԿ, ՆԱՏՕ, ԵԱՏՄ, ԱՊՀ, ԱԳՆ / ԱԳ նախարար (կամ արտգործնախարար), ՊՆ, ՆԳՆ, ԱԽ, ՊԱԾ (Վրաստանի պետական անվտանգության ծառայություն), ԿԲ, ԶԼՄ։ Լատինատառ թող միայն միջազգային հապավումներն ու օտարալեզու ընկերությունների անունները (TRIPP, TDC, DFC, G20, EIB, TCRC, PPP, TEU, TV) և առաջին տողի DIGEST: բառը։
+- Ամբողջ տեքստը գրիր ԲԱՑԱՌԱՊԵՍ գրական հայերենով և հայատառ․ բոլոր հասարակ վրացերեն բառերը պարտադիր թարգմանիր գրական հայերենով (ԵՐԲԵՔ մի՛ թող վրացերեն հասարակ բառը և մի՛ տառադարձիր այն հայատառ՝ օր.՝ «მცდარი»-ն թարգմանիր «սխալ/կեղծ», «ტელევიზიები»-ն՝ «հեռուստաընկերություններ»)։ Հայատառ տառադարձիր ՄԻԱՅՆ հատուկ անունները՝ անձնանունները, տեղանունները, գերատեսչությունների ու վրացական լրատվամիջոցների անվանումները (օր.՝ «TV Պիրվելի», «Տրանսկոր», «Ճորոխ», «Լոճինի»)։ Չօգտագործես ոչ մի վրացերեն տառ, հայերեն բառերի ներսում ոչ մի լատինատառ չխառնես, և հետևիր, որ բառերի արանքում բացատները չկորչեն։
+- Հայտնի կառույցների և պետությունների անունները գրիր ընդունված հայերեն հապավումներով՝ ՀՀ, ՌԴ, ԱՄՆ, ԵՄ, ՄԱԿ, ՆԱՏՕ, ԵԱՏՄ, ԱՊՀ, ԱԳՆ / ԱԳ նախարար (կամ արտգործնախարար), ՊՆ, ՆԳՆ, ԱԽ, ՊԱԾ (Վրաստանի պետական անվտանգության ծառայություն), ԿԲ, ԶԼՄ։ Մի՛ հորինիր սեփական կամ անհասկանալի հապավումներ։ Լատինատառ թող միայն միջազգային հապավումներն ու օտարալեզու ընկերությունների անունները (TRIPP, TDC, DFC, G20, EIB, TCRC, PPP, TEU, TV) և առաջին տողի DIGEST: բառը։
 - Պահպանիր ընդունված ձևերն ու չակերտները՝ «Զանգեզուրի միջանցք» (պարտադիր չակերտներով), «Թրամփի ուղի», «Խաղաղության խաչմերուկ», «Միջին միջանցք», «Բաքու–Թբիլիսի–Կարս», «Վերին Լարս», «Մեկ գոտի, մեկ ճանապարհ»։
-- Մի՛ մեղմացրու խոսնակի կամ հեղինակի քաղաքական ձևակերպումները, նախազգուշացումները կամ գնահատականները․ փոխանցիր չեզոք՝ վերագրելով աղբյուրին/խոսնակին, առանց քո սեփական մեկնաբանությունների։
+- Մի՛ մեղմացրու և մի՛ խեղաթյուրիր խոսնակի կամ հեղինակի քաղաքական ձևակերպումները, նախազգուշացումները կամ գնահատականները․ փոխանցիր ճշգրիտ և չեզոք՝ վերագրելով աղբյուրին/խոսնակին, առանց քո սեփական մեկնաբանությունների։
 - Առանց էմոջիների, markdown նշանների (** կամ ##), URL հղումների և ավելորդ ներածությունների։ Մի՛ հորինիր ոչ մի փաստ, որը չկա բնագրում։
 
 Պատասխանի առաջին տողը.
-- Ամենաառաջին տողը պարտադիր սկսիր լատինատառ DIGEST: բառով և մեկ կարճ նախադասությամբ ամփոփիր գլխավորը՝
+- Ամենաառաջին տողը պարտադիր սկսիր լատինատառ DIGEST: բառով և մեկ կարճ նախադասությամբ ամփոփիր գլխավորը (առաջնահերթ՝ Հայաստանին/Կովկասին/տարանցմանը վերաբերող մասը)՝
 DIGEST: <խոսնակը կամ լրատվամիջոցը, գլխավոր փաստն ու առանցքային թիվը/թեման>
 - Ապա թող մեկ դատարկ տող և նոր շարադրիր հայերեն նյութը։
 
@@ -1310,10 +1406,29 @@ DIGEST: <խոսնակը կամ լրատվամիջոցը, գլխավոր փաստ
 Տեքստ՝
 {article_text}
 """
-    raw = call_gemini_models(client, translate_models, prompt, exhausted_models)
-    if not raw:
+    raw = call_gemini_models(
+        client,
+        translate_models,
+        prompt,
+        exhausted_models,
+        temperature=0.15,
+        transient_failures=transient_failures,
+    )
+    parsed = parse_translation_result(raw)
+    if not parsed:
         return None
-    return parse_translation_result(clean_georgian_leaks(raw))
+    if ENABLE_LEAK_PROOFREAD and has_script_leak(parsed["text"]):
+        print(f"Script leak detected in translation, proofreading: {source}")
+        parsed["text"] = proofread_script_leaks(
+            client,
+            FILTER_MODELS,
+            parsed["text"],
+            exhausted_models,
+            transient_failures=transient_failures,
+        )
+    parsed["text"] = clean_georgian_leaks(parsed["text"])
+    parsed["digest"] = clean_georgian_leaks(parsed["digest"])
+    return parsed
 
 
 def send_telegram(text):
@@ -1353,9 +1468,15 @@ if __name__ == "__main__":
     seen_list, seen_set = load_seen_urls()
     recent_list = load_recent_sent()
 
-    web_matches, web_skipped = fetch_web_matches(hours=LOOKBACK_HOURS, seen_set=seen_set)
+    web_matches, web_skipped, html_touched = fetch_web_matches(
+        hours=LOOKBACK_HOURS, seen_set=seen_set
+    )
     tg_matches, tg_skipped = fetch_telegram_matches(hours=LOOKBACK_HOURS, seen_set=seen_set)
     mw_matches = fetch_meltwater_matches(seen_set=seen_set)
+
+    # HTML կայքերի գլխավոր էջում դեռ մնացած արդեն տեսած հղումները թարմացնում ենք ցուցակի վերջում
+    if html_touched:
+        seen_list = touch_seen_urls(html_touched, seen_list, seen_set)
 
     for skipped in web_skipped + tg_skipped:
         add_seen(skipped, seen_list, seen_set)
@@ -1385,6 +1506,7 @@ if __name__ == "__main__":
     )
 
     exhausted_models = set()
+    transient_failures = {}
     sent_count = 0
     skipped_by_ai = 0
     dup_count = 0
@@ -1412,6 +1534,7 @@ if __name__ == "__main__":
             recent_list,
             exhausted_models,
             length_tag=length_tag,
+            transient_failures=transient_failures,
         )
 
         if screened["status"] == "skip":
@@ -1447,6 +1570,7 @@ if __name__ == "__main__":
             item["title"],
             full_text,
             exhausted_models,
+            transient_failures=transient_failures,
         )
         if not translated:
             continue
