@@ -93,6 +93,20 @@ TRANSLATE_MODELS = [
     "gemini-3.1-flash-lite",
 ]
 
+DEFAULT_MODEL_TIMEOUT_MS = 40000  # Պահեստային՝ ցուցակում չնշված մոդելների համար
+MODEL_TIMEOUTS_MS = {
+    "gemini-helium": 90000,         # 90 վրկ
+    "gemini-4-hydrogen": 90000,     # 90 վրկ
+    "gemini-3.8-flash": 65000,      # 65 վրկ
+    "gemini-3.6-flash": 45000,      # 45 վրկ
+    "gemini-3.5-flash": 45000,      # 45 վրկ
+    "gemini-3.5-flash-lite": 30000, # 30 վրկ
+    "gemini-3.1-flash-lite": 30000, # 30 վրկ
+}
+
+def get_model_timeout_ms(model_name):
+    return MODEL_TIMEOUTS_MS.get(model_name, DEFAULT_MODEL_TIMEOUT_MS)
+
 # Պարսկական/լատինական տառերի հավաքածու՝ բառասահմանային regex-ի համար
 PERSIAN_WORD_CHARS = r"اآبپتثجچحخدذرزژسشصضطظعغفقکگلمنوهیةءؤئa-z0-9"
 
@@ -945,28 +959,37 @@ def call_gemini_models(
     transient_failures=None,
 ):
     last_err = None
-    gen_config = (
-        types.GenerateContentConfig(temperature=temperature)
-        if temperature is not None
-        else None
-    )
     for model_name in models:
         if model_name in exhausted_models:
             continue
+        timeout_ms = get_model_timeout_ms(model_name)
+        config_kwargs = {
+            "http_options": types.HttpOptions(
+                timeout=timeout_ms,
+                retry_options=types.HttpRetryOptions(attempts=1),
+            )
+        }
+        if temperature is not None:
+            config_kwargs["temperature"] = temperature
+        gen_config = types.GenerateContentConfig(**config_kwargs)
+
         for attempt in range(retries_per_model):
+            t0 = time.time()
             try:
-                kwargs = {"model": model_name, "contents": prompt}
-                if gen_config is not None:
-                    kwargs["config"] = gen_config
-                response = client.models.generate_content(**kwargs)
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=gen_config,
+                )
                 if response and response.text:
-                    print(f"Success with model: {model_name}")
+                    print(f"Success with model: {model_name} ({time.time() - t0:.1f}s)")
                     return response.text.strip()
             except Exception as e:
+                elapsed = time.time() - t0
                 err_str = str(e)
                 print(
-                    f"Model {model_name} (attempt {attempt + 1}/{retries_per_model}) failed: "
-                    f"{err_str[:250]}"
+                    f"Model {model_name} (attempt {attempt + 1}/{retries_per_model}, "
+                    f"{elapsed:.1f}s/{timeout_ms // 1000}s) failed: {err_str[:250]}"
                 )
                 last_err = e
                 err_low = err_str.lower()
