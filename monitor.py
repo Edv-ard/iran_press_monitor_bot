@@ -104,6 +104,7 @@ MODEL_TIMEOUTS_MS = {
     "gemini-3.1-flash-lite": 30000, # 30 վրկ
 }
 
+
 def get_model_timeout_ms(model_name):
     return MODEL_TIMEOUTS_MS.get(model_name, DEFAULT_MODEL_TIMEOUT_MS)
 
