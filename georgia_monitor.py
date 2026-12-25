@@ -595,28 +595,37 @@ def call_gemini_models(
     transient_failures=None,
 ):
     last_err = None
-    gen_config = (
-        types.GenerateContentConfig(temperature=temperature)
-        if temperature is not None
-        else None
-    )
     for model_name in models:
         if model_name in exhausted_models:
             continue
+        timeout_ms = get_model_timeout_ms(model_name)
+        config_kwargs = {
+            "http_options": types.HttpOptions(
+                timeout=timeout_ms,
+                retry_options=types.HttpRetryOptions(attempts=1),
+            )
+        }
+        if temperature is not None:
+            config_kwargs["temperature"] = temperature
+        gen_config = types.GenerateContentConfig(**config_kwargs)
+
         for attempt in range(retries_per_model):
+            t0 = time.time()
             try:
-                kwargs = {"model": model_name, "contents": prompt}
-                if gen_config is not None:
-                    kwargs["config"] = gen_config
-                response = client.models.generate_content(**kwargs)
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=gen_config,
+                )
                 if response and response.text:
-                    print(f"Success with model: {model_name}")
+                    print(f"Success with model: {model_name} ({time.time() - t0:.1f}s)")
                     return response.text.strip()
             except Exception as e:
+                elapsed = time.time() - t0
                 err_str = str(e)
                 print(
-                    f"Model {model_name} (attempt {attempt + 1}/{retries_per_model}) failed: "
-                    f"{err_str[:250]}"
+                    f"Model {model_name} (attempt {attempt + 1}/{retries_per_model}, "
+                    f"{elapsed:.1f}s/{timeout_ms // 1000}s) failed: {err_str[:250]}"
                 )
                 last_err = e
                 err_low = err_str.lower()
