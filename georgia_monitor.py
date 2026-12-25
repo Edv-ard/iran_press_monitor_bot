@@ -96,6 +96,21 @@ TRANSLATE_MODELS = [
     "gemini-3.1-flash-lite",
 ]
 
+DEFAULT_MODEL_TIMEOUT_MS = 40000  # Պահեստային՝ ցուցակում չնշված մոդելների համար
+MODEL_TIMEOUTS_MS = {
+    "gemini-helium": 90000,         # 90 վրկ
+    "gemini-4-hydrogen": 90000,     # 90 վրկ
+    "gemini-3.8-flash": 60000,      # 60 վրկ
+    "gemini-3.6-flash": 45000,      # 45 վրկ
+    "gemini-3.5-flash": 45000,      # 45 վրկ
+    "gemini-3.5-flash-lite": 30000, # 30 վրկ
+    "gemini-3.1-flash-lite": 30000, # 30 վրկ
+}
+
+
+def get_model_timeout_ms(model_name):
+    return MODEL_TIMEOUTS_MS.get(model_name, DEFAULT_MODEL_TIMEOUT_MS)
+
 # Հիմնական բանալի բառեր (արմատային regex՝ վրացերեն հոլովված ձևերն ու TRIPP-ը բռնելու համար)
 PRIMARY_PATTERNS = [
     r"სომხეთ",
