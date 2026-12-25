@@ -781,6 +781,43 @@ def classify_length_tag(item_type, is_full_text, text_len):
     return "լրիվ հոդված"
 
 
+def base_source_priority(item):
+    item_type = item.get("type", "")
+    source = item.get("source", "")
+    if item_type == "mw_social":
+        return 3
+    if item_type == "tg":
+        return 2
+    if "(via Google News)" in source:
+        return 1
+    return 0
+
+
+def resolve_candidate_text(item):
+    is_full_text = True
+    if item["type"] in ("rss", "mw_news"):
+        if item.get("prefetched_text"):
+            full_text = item["prefetched_text"]
+            is_full_text = item.get("is_full_text", True)
+        else:
+            full_text, is_full_text = fetch_article_text(
+                item["fetch_url"], fallback_text=item["fallback_text"]
+            )
+    else:
+        full_text = item["fallback_text"]
+        is_full_text = True
+    item["resolved_text"] = full_text
+    item["resolved_is_full"] = is_full_text
+    return item
+
+
+def final_source_priority(item):
+    tier = base_source_priority(item)
+    if tier == 0 and not item.get("resolved_is_full", False):
+        return 1
+    return tier
+
+
 def has_script_leak(text):
     if not text:
         return False
@@ -1770,10 +1807,12 @@ def screen_news_with_gemini(
     new_step_num = 3
     if recent_items:
         new_step_num = 4
-        lines = [
-            f"{i}. [{item.get('source', '')} | {item.get('length_tag', 'նյութ')}] {item.get('digest', '')}"
-            for i, item in enumerate(recent_items, 1)
-        ]
+        lines = []
+        for i, item in enumerate(recent_items, 1):
+            chars_part = f" | {item['chars']} նիշ" if item.get("chars") else ""
+            lines.append(
+                f"{i}. [{item.get('source', '')} | {item.get('length_tag', 'նյութ')}{chars_part}] {item.get('digest', '')}"
+            )
         dup_block = f"""
 3. Կրկնության կանոն (DUPLICATE) — վերջին 48 ժամում արդեն ուղարկված նյութերի կարճ ամփոփումների ցանկ (ամեն տողը մեկ նյութի սեղմ բովանդակությունն է, ոչ թե ամբողջական տեքստը)․
 {chr(10).join(lines)}
@@ -1974,7 +2013,7 @@ if __name__ == "__main__":
     for skipped in rss_skipped + tg_skipped:
         add_seen(skipped, seen_list, seen_set)
 
-    # Վերջնական դեդուպլիկացիա և դասավորում (ամենաթարմերն առաջինը)
+    # Վերջնական դեդուպլիկացիա և առաջնահերթություն ըստ աղբյուրի տեսակի
     unique_matches = []
     seen_batch = set()
     for item in rss_matches + tg_matches + mw_matches:
@@ -1983,7 +2022,10 @@ if __name__ == "__main__":
             seen_batch.add(key)
             unique_matches.append(item)
 
-    unique_matches.sort(key=lambda x: x.get("published_ts", 0.0), reverse=True)
+    # 1. Նախ առաջնահերթություն ենք տալիս կայքերին (rss/html/mw_news -> GNews -> TG -> սոցցանց)
+    unique_matches.sort(
+        key=lambda x: (base_source_priority(x), -x.get("published_ts", 0.0))
+    )
 
     if not unique_matches:
         save_seen_urls(seen_list)
@@ -1991,6 +2033,21 @@ if __name__ == "__main__":
         raise SystemExit(0)
 
     print(f"Գտնվել է բանալի բառերին համապատասխան {len(unique_matches)} նոր նյութ։")
+
+    # 2. Ընտրված խմբաքանակի հոդվածների բուն տեքստը զուգահեռ քաշում ենք և
+    #    կայքերի ներսում ամենածավալուն (մանրամասն) հոդվածները դնում ամենաառաջինը
+    batch = unique_matches[:MAX_ARTICLES_PER_RUN]
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+        list(executor.map(resolve_candidate_text, batch))
+
+    batch.sort(
+        key=lambda x: (
+            final_source_priority(x),
+            -len(x.get("resolved_text", "")),
+            -x.get("published_ts", 0.0),
+        )
+    )
+
     client = genai.Client(
         api_key=GEMINI_API_KEY,
         http_options=types.HttpOptions(
@@ -2004,19 +2061,9 @@ if __name__ == "__main__":
     sent_count = 0
     skipped_by_ai = 0
     dup_count = 0
-    for item in unique_matches[:MAX_ARTICLES_PER_RUN]:
-        is_full_text = True
-        if item["type"] in ("rss", "mw_news"):
-            if item.get("prefetched_text"):
-                full_text = item["prefetched_text"]
-                is_full_text = item.get("is_full_text", True)
-            else:
-                full_text, is_full_text = fetch_article_text(
-                    item["fetch_url"], fallback_text=item["fallback_text"]
-                )
-        else:
-            full_text = item["fallback_text"]
-
+    for item in batch:
+        full_text = item["resolved_text"]
+        is_full_text = item["resolved_is_full"]
         length_tag = classify_length_tag(item["type"], is_full_text, len(full_text))
 
         # Փուլ 1․ արագ/մեծ լիմիտով զտիչ (SKIP և DUPLICATE ստուգում)
@@ -2072,7 +2119,7 @@ if __name__ == "__main__":
 
         note = (
             "\n(ծանուցում․ հոդվածի ամբողջական էջը չի բացվել, թարգմանված է միայն կարճ լիդը)"
-            if not is_full_text and len(full_text) < 1200
+            if item["type"] in ("rss", "mw_news") and not is_full_text and len(full_text) < 1200
             else ""
         )
         final_msg = f"{translated['text']}{note}\n{item['url']}"
@@ -2084,6 +2131,7 @@ if __name__ == "__main__":
                 "date": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
                 "source": item["source"],
                 "length_tag": length_tag,
+                "chars": len(full_text),
                 "title": item["title"],
                 "digest": translated["digest"],
                 "url": item["url"],
