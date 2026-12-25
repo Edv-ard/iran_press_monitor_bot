@@ -1,13 +1,5 @@
 [
   {
-    "ts": 1798032755.8,
-    "date": "2026-12-23 13:32 UTC",
-    "source": "Netgazeti • Netgazeti [MW Facebook]",
-    "title": "",
-    "digest": "«Նետգազեթի»-ն ներկայացրել է Վրաստանի նավթամթերքի արտահանման ցուցանիշներն ու հում նավթի գնման ծավալները։",
-    "url": "https://www.facebook.com/271681127043_1567965892045436"
-  },
-  {
     "ts": 1798035075.8,
     "date": "2026-12-23 14:11 UTC",
     "source": "Netgazeti • Netgazeti [MW Facebook]",
@@ -336,5 +328,25 @@
     "title": "არარატ მირზოიანი: მაკა ბოჭორიშვილს ინფორმაცია მივაწოდე „ტრამპის მარშრუტის“ პროექტზე და აღვნიშნეთ, რომ სომხეთსა და საქართველოში განხორციელებული პროექტები განავითარებს სამხრეთ კავკასიის რეგიონს",
     "digest": "Արարատ Միրզոյանը Թբիլիսիում Մակա Բոչորիշվիլիին է ներկայացրել «Թրամփի ուղի» ծրագիրը և քննարկել տարանցիկ ենթակառուցվածքների զարգացումը",
     "url": "https://www.primetime.ge/news/politika/ararat-mirzoiani-maka-bochorishvils-informatsia-mivatsode-trampis-marshrutis-proeqtze-da-aghvnishnet-rom-somkhetsa-da-saqartveloshi-gankhortsielebuli-proeqtebi-ganavitarebs-samkhret-kavkasiis-regions"
+  },
+  {
+    "ts": 1798202513.7,
+    "date": "2026-12-25 12:41 UTC",
+    "source": "Info9.ge",
+    "length_tag": "լրիվ հոդված",
+    "chars": 2365,
+    "title": "მიხეილ ყაველაშვილმა არარატ მირზოიანს პრეზიდენტის სასახლეში უმასპინძლა",
+    "digest": "Վրաստանի նախագահ Միխեիլ Կավելաշվիլին ընդունել է ՀՀ ԱԳ նախարար Արարատ Միրզոյանին՝ քննարկելով երկկողմ ռազմավարական գործընկերությունն ու 2029 թ․ FIFA-ի մինչև 20 տարեկանների աշխարհի առաջնության համատեղ հյուրընկալումը",
+    "url": "https://info9.ge/news/politika/mikheil-kavelashvilma-ararat-mirzoians-prezidentis-sasakhleshi-umaspindzla"
+  },
+  {
+    "ts": 1798202550.8,
+    "date": "2026-12-25 12:42 UTC",
+    "source": "News.ge",
+    "length_tag": "կարճ լուր / լիդ",
+    "chars": 858,
+    "title": "34 წთ წინ · BM.GE გიორგი შარვაშიძე სომხეთში საქართველოს ელჩად მეორე ვადით დაინიშნა",
+    "digest": "Վրաստանի կառավարությունը հավանություն է տվել Հայաստանում դեսպան Գիորգի Շարվաշիձեի երկրորդ ժամկետով նշանակմանը։",
+    "url": "https://news.ge/news/imported-382975"
   }
 ]
