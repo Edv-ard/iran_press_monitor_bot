@@ -95,10 +95,10 @@ TRANSLATE_MODELS = [
 
 DEFAULT_MODEL_TIMEOUT_MS = 40000  # Պահեստային՝ ցուցակում չնշված մոդելների համար
 MODEL_TIMEOUTS_MS = {
-    "gemini-helium": 120000,        # 120 վրկ
-    "gemini-4-hydrogen": 120000,    # 120 վրկ
-    "gemini-3.8-flash": 75000,      # 75 վրկ
-    "gemini-3.6-flash": 65000,      # 65 վրկ
+    "gemini-helium": 90000,         # 90 վրկ
+    "gemini-4-hydrogen": 90000,     # 90 վրկ
+    "gemini-3.8-flash": 65000,      # 65 վրկ
+    "gemini-3.6-flash": 55000,      # 55 վրկ
     "gemini-3.5-flash": 55000,      # 55 վրկ
     "gemini-3.5-flash-lite": 30000, # 30 վրկ
     "gemini-3.1-flash-lite": 30000, # 30 վրկ
