@@ -1,15 +1,5 @@
 [
   {
-    "ts": 1798382488.9,
-    "date": "2026-12-27 14:41 UTC",
-    "source": "InterPressNews",
-    "length_tag": "լրիվ հոդված",
-    "chars": 1641,
-    "title": "აზერბაიჯანის საგარეო უწყება - მივესალმებით ეუთოს თავმჯდომარეობასთან დაკავშირებით მიღწეულ კონსენსუსს - ეს მნიშვნელოვანი ეტაპი ასახავს აზერბაიჯანის მზარდ საერთაშორისო პოზიციებს",
-    "digest": "Ադրբեջանի ԱԳՆ-ն ողջունել է ԵԱՀԿ-ում 2027–2030 թթ. նախագահության փաթեթի շուրջ կոնսենսուսը, որով կառույցը կղեկավարեն նաև Ադրբեջանն ու Հայաստանը։",
-    "url": "https://www.interpressnews.ge/ka/article/888634-azerbaijanis-sagareo-ucqeba-mivesalmebit-eutos-tavmjdomareobastan-dakavshirebit-migceul-konsensuss-es-mnishvnelovani-etapi-asaxavs-azerbaijanis-mzard-saertashoriso-poziciebs"
-  },
-  {
     "ts": 1798393372.1,
     "date": "2026-12-27 17:42 UTC",
     "source": "Sputnik სპუტნიკი-საქართველო • Sputnik საქართველო [MW News]",
@@ -228,5 +218,15 @@
     "title": "",
     "digest": "«Բիզնեսպրեսնյուս»-ը հայտնում է, որ Ադրբեջանը կրկին հետաձգել է ցամաքային սահմանի բացումը։",
     "url": "https://www.facebook.com/704684186215608_2098650164791261"
+  },
+  {
+    "ts": 1798557184.5,
+    "date": "2026-12-29 15:13 UTC",
+    "source": "Sakartvelo News @sakartvelo_news [MW X]",
+    "length_tag": "կարճ լուր / սոցցանց",
+    "chars": 221,
+    "title": "",
+    "digest": "Հայաստանի էկոնոմիկայի նախարարը TRIPP նախագիծը որակել է որպես խաղաղության և առևտրի երաշխիք։",
+    "url": "https://x.com/Sakartvelo_News/status/2137926423054868817"
   }
 ]
